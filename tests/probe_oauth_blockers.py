@@ -288,7 +288,7 @@ def probe_anthropic_invalid_grant_revokes_cache(api):
     path.write_text(json.dumps({'version': 1, 'credential_pool': {'anthropic': [{
         'id': 'owned', 'source': 'manual:hermes_pkce', 'auth_type': 'oauth',
         'priority': 0, 'access_token': 'synthetic-access', 'refresh_token': 'synthetic-refresh',
-        'expires_at_ms': (now[0] + 300) * 1000,
+        'expires_at_ms': (now[0] + 360) * 1000,
     }]}}))
     cache = api.QuotaCache(clock=lambda: now[0])
     usage_requests, refresh_requests = [], []
@@ -302,7 +302,7 @@ def probe_anthropic_invalid_grant_revokes_cache(api):
 
     first = cache.get('anthropic', 'synthetic-identity', fetch)
     assert first.status == 'fresh' and first.good is not None
-    now[0] += 240
+    now[0] += 310
 
     def invalid_grant(request, **kwargs):
         assert request.full_url in anthropic._OAUTH_TOKEN_URLS

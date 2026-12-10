@@ -63,6 +63,8 @@ def probe_owned_oauth(api):
 
                 target, symbol = ((auth, 'refresh_codex_oauth_pure') if provider == 'openai-codex'
                                   else (anthropic, 'refresh_anthropic_oauth_pure'))
+                api._claude_probes.clear()
+                api._quota_cache.clear()
                 with patch.object(target, symbol, return_value=refreshed_payload) as refresh, \
                      patch.object(api, 'get_json', side_effect=transport), \
                      patch.object(usage, '_resolve_codex_usage_credentials', side_effect=AssertionError('unowned resolver used')):
@@ -78,7 +80,7 @@ def probe_owned_oauth(api):
                         result = api.fetch_provider({'id': provider})
                         assert result['windows'][0]['used_percent'] == 12
                         assert refresh.call_count == 1
-                        successful_reads = 3 if provider == 'anthropic' else 1  # usage + read-only reset probes
+                        successful_reads = 2 if provider == 'anthropic' else 1  # cedar usage + hourly at_wall probe
                         assert seen == ([] if proactive else [f'Bearer {initial}']) + [f'Bearer {refreshed}'] * successful_reads
                         persisted = json.loads(auth_path.read_text())
                         assert any(row['access_token'] == refreshed for row in persisted['credential_pool'][provider])

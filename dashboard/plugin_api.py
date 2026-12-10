@@ -56,8 +56,20 @@ request_with_owned_oauth = _oauth_refresh.request_with_owned_oauth
 router = APIRouter()
 TTL = 60
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
-NAMES = {"openai-codex": "Codex", "anthropic": "Claude", "deepseekv4pro": "DeepSeek V4 Pro", "zai": "GLM · Z.ai"}
-LINKS = {"openai-codex": "https://chatgpt.com/codex/settings/usage", "anthropic": "https://claude.ai/settings/usage", "deepseekv4pro": "https://deepseekv4pro.com/dashboard", "zai": "https://z.ai/manage-apikey/subscription"}
+NAMES = {
+    "openai-codex": "Codex",
+    "anthropic": "Claude",
+    "google-ai-ultra": "Google AI Ultra",
+    "deepseekv4pro": "DeepSeek V4 Pro",
+    "zai": "GLM · Z.ai",
+}
+LINKS = {
+    "openai-codex": "https://chatgpt.com/codex/settings/usage",
+    "anthropic": "https://claude.ai/settings/usage",
+    "google-ai-ultra": "https://ai.dev/ultra",
+    "deepseekv4pro": "https://deepseekv4pro.com/dashboard",
+    "zai": "https://z.ai/manage-apikey/subscription",
+}
 _quota_cache = QuotaCache()
 PROBLEM_PARAM_KEYS = {"upstream.http": frozenset({"status"})}
 _clock = time.time
@@ -522,6 +534,39 @@ def _read_auth(home):
                          code="credentials.unreadable", retryable=False) from None
 
 
+def _google_accounts_identity(home):
+    """Non-secret account identity from google_accounts.json (sorted sub keys only)."""
+    path = home / "credentials" / "google_accounts.json"
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {"unparsed": True}
+    try:
+        data = json.loads(raw)
+    except (ValueError, UnicodeError):
+        return {"unparsed": True}
+    if not isinstance(data, dict):
+        return {"unparsed": True}
+    accounts = data.get("accounts")
+    if not isinstance(accounts, dict):
+        return []
+    return sorted(str(sub) for sub in accounts if isinstance(sub, str) and sub.strip())
+
+
+def _has_google_accounts(home):
+    ident = _google_accounts_identity(home)
+    return isinstance(ident, list) and bool(ident)
+
+
+def _has_google_ultra_credentials(home):
+    auth = _read_auth(home)
+    pools = auth.get("credential_pool") or {}
+    auths = auth.get("providers") or {}
+    return bool(pools.get("google-ai-ultra") or auths.get("google-ai-ultra") or _has_google_accounts(home))
+
+
 def enabled_custom_routes(cfg):
     from hermes_cli.config_providers import is_provider_enabled, _normalize_custom_provider_entry
 
@@ -556,17 +601,19 @@ def discover():
     from agent.secret_scope import get_secret
     from hermes_cli.config_providers import is_provider_enabled
     cfg = load_user_config_effective()
-    auth = _read_auth(get_hermes_home())
+    home = get_hermes_home()
+    auth = _read_auth(home)
     configs, auths, pools = cfg.get("providers") or {}, auth.get("providers") or {}, auth.get("credential_pool") or {}
     model = cfg.get("model") or {}
     main = model.get("provider") if isinstance(model, dict) else None
     envs = {"anthropic": ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"), "zai": ("ZAI_API_KEY", "Z_AI_API_KEY")}
     result = []
-    for provider in ("openai-codex", "anthropic", "zai"):
+    for provider in ("openai-codex", "anthropic", "google-ai-ultra", "zai"):
         pc, ac = configs.get(provider) or {}, auths.get(provider) or {}
         if not is_provider_enabled(pc) or not is_provider_enabled(ac):
             continue
-        enabled = bool(pc or ac or pools.get(provider) or main == provider or any(get_secret(k, "") for k in envs.get(provider, ())))
+        has_store = _has_google_accounts(home) if provider == "google-ai-ultra" else False
+        enabled = bool(pc or ac or pools.get(provider) or has_store or main == provider or any(get_secret(k, "") for k in envs.get(provider, ())))
         if enabled:
             result.append({"id": provider, "route": provider})
     # Endpoint identity, not model name or a substring, identifies reseller credentials.
@@ -627,6 +674,18 @@ def fetch_provider(provider):
             return result
 
         return request_with_owned_oauth("anthropic", fetch_claude)
+    if kind == "google-ai-ultra":
+        from hermes_constants import get_hermes_home
+        if not _has_google_ultra_credentials(get_hermes_home()):
+            raise QuotaError("Não existe uma credencial utilizável para este fornecedor no perfil Hermes.",
+                             code="credentials.missing", retryable=False)
+        # Google AI Ultra uses the narrow per-user-quota Interactions scope and
+        # exposes no read-only quota endpoint. Fail closed without guessing.
+        raise QuotaError(
+            "A Google AI Ultra não disponibiliza uma API de consulta de quota. "
+            "O histórico local do Hermes continua disponível abaixo; nenhuma quota foi estimada.",
+            code="provider.noQuotaApi", retryable=False,
+        )
     from hermes_cli.runtime_provider import resolve_runtime_provider
     runtime = resolve_runtime_provider(requested=provider["route"])
     token = runtime.get("api_key")
@@ -817,6 +876,9 @@ def _signature(home):
         path = base / ".anthropic_oauth.json"
         digest.update(str(path).encode())
         digest.update(b"present" if path.is_file() else b"absent")
+        path = base / "credentials" / "google_accounts.json"
+        digest.update(str(path).encode())
+        digest.update(json.dumps(_google_accounts_identity(base), sort_keys=True, default=str).encode())
     from agent.secret_scope import current_secret_scope
     digest.update(json.dumps(dict(current_secret_scope() or {}), sort_keys=True).encode())
     return digest.hexdigest()
@@ -835,6 +897,7 @@ _PROBLEM_COPY = {
     "credentials.unreadable": "Não foi possível ler as credenciais do perfil Hermes.",
     "network.unreachable": "Não foi possível contactar a API de utilização. Tente novamente dentro de um minuto.",
     "provider.noLimits": "O fornecedor não devolveu limites ou saldos para esta conta.",
+    "provider.noQuotaApi": "A Google AI Ultra não disponibiliza uma API de consulta de quota. O histórico local do Hermes continua disponível abaixo; nenhuma quota foi estimada.",
     "upstream.rateLimited": "Pedidos de utilização temporariamente limitados pelo fornecedor.",
 }
 
@@ -847,7 +910,8 @@ def _problem_from_code(code):
 
 
 def cached_provider(provider, scope):
-    base = {"id": provider["id"], "name": NAMES[provider["id"]], "url": LINKS[provider["id"]],
+    base = {"id": provider["id"], "route": provider.get("route") or provider["id"],
+            "name": NAMES[provider["id"]], "url": LINKS[provider["id"]],
             "status": "ok", "windows": [], "facts": [], "plan": None, "plan_display": None, "source": None,
             "fetched_at": None, "age_seconds": None, "next_refresh_at": None,
             "error": None, "problem": None}
@@ -903,7 +967,7 @@ async def quota(profile: str | None = Query(default=None, max_length=100)):
 
 @router.get('/history')
 async def history(
-    provider: Literal['openai-codex', 'anthropic', 'deepseekv4pro', 'zai'],
+    provider: Literal['openai-codex', 'anthropic', 'google-ai-ultra', 'deepseekv4pro', 'zai'],
     profile: str | None = Query(default=None, max_length=100),
     q: str = Query(default='', max_length=200),
     model: str = Query(default='', max_length=200),

@@ -16,6 +16,7 @@ POLL_FLOOR = {
     "openai-codex": 120.0,
     "zai": 180.0,
     "deepseekv4pro": 180.0,
+    "google-ai-ultra": 300.0,
 }
 MAX_STALE_SECONDS = 900.0
 BACKOFF_CAP_SECONDS = 300.0

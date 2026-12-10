@@ -21,7 +21,8 @@ LEDGER_FIELDS = ('session_id', 'task', 'first_seen', 'last_seen') + ROUTE_FIELDS
 HOSTS = {'chatgpt.com': 'openai-codex', 'api.anthropic.com': 'anthropic',
          'api.deepseekv4pro.com': 'deepseekv4pro', 'deepseekv4pro.com': 'deepseekv4pro',
          'api.z.ai': 'zai', 'open.bigmodel.cn': 'zai'}
-PROVIDERS = {'openai-codex': 'openai-codex', 'anthropic': 'anthropic', 'zai': 'zai', 'z-ai': 'zai'}
+PROVIDERS = {'openai-codex': 'openai-codex', 'anthropic': 'anthropic', 'zai': 'zai', 'z-ai': 'zai',
+             'google-ai-ultra': 'google-ai-ultra'}
 
 
 def numeric(value):
@@ -36,14 +37,20 @@ def numeric(value):
 
 def classify(row):
     base = str(row.get('billing_base_url') or '').strip()
+    billing_provider = str(row.get('billing_provider') or '').strip().lower()
     if base:
         # A third-party Claude-compatible or official DeepSeek route is NOT the
         # reseller just because its model/provider name looks familiar.
         try:
-            return HOSTS.get(urlsplit(base).hostname)
+            host = urlsplit(base).hostname
         except ValueError:
             return None
-    return PROVIDERS.get(str(row.get('billing_provider') or '').lower())
+        # Google AI Ultra shares generativelanguage.googleapis.com with plain
+        # Gemini API keys; never attribute API-key traffic to the Ultra plan.
+        if host == 'generativelanguage.googleapis.com':
+            return 'google-ai-ultra' if billing_provider == 'google-ai-ultra' else None
+        return HOSTS.get(host)
+    return PROVIDERS.get(billing_provider)
 
 
 def read_rows(db_path: Path):
