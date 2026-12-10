@@ -30,40 +30,43 @@ async function loadPlugin() {
 
 const plain = value => JSON.parse(JSON.stringify(value))
 
-test('missing, corrupt, or mismatched preference storage fails closed', async () => {
-  const { parseGaugePreferences, gaugePreferencesForScope } = await loadPlugin()
-  for (const raw of [undefined, null, 'bad', [], { version: 2, scopes: { '["local","angel"]': { anthropic: true } } }]) {
-    const parsed = parseGaugePreferences(raw)
-    assert.deepEqual(plain(gaugePreferencesForScope(parsed, 'local', 'angel')), {
-      anthropic: false, 'openai-codex': false, zai: false
-    })
+test('missing, corrupt, or older-version preference storage falls back to default-on active-chat mode', async () => {
+  const { parseStatusBarPreference, statusBarEnabledForScope } = await loadPlugin()
+  for (const raw of [undefined, null, 'bad', [], { version: 1, scopes: { '["local","angel"]': { anthropic: false } } }]) {
+    const parsed = parseStatusBarPreference(raw)
+    assert.deepEqual(plain(parsed), { version: 2, scopes: {} })
+    assert.equal(statusBarEnabledForScope(parsed, 'local', 'angel'), true)
   }
 })
 
 test('preference scopes isolate profiles and connections', async () => {
-  const { parseGaugePreferences, updateGaugePreference, gaugePreferencesForScope } = await loadPlugin()
-  let prefs = parseGaugePreferences()
-  prefs = updateGaugePreference(prefs, 'local', 'angel', 'anthropic', true)
-  prefs = updateGaugePreference(prefs, 'local', 'phoenix', 'zai', true)
-  prefs = updateGaugePreference(prefs, 'remote', 'angel', 'openai-codex', true)
+  const { parseStatusBarPreference, updateStatusBarPreference, statusBarEnabledForScope } = await loadPlugin()
+  let prefs = parseStatusBarPreference()
+  prefs = updateStatusBarPreference(prefs, 'local', 'angel', false)
+  prefs = updateStatusBarPreference(prefs, 'remote', 'angel', true)
 
-  assert.deepEqual(plain(gaugePreferencesForScope(prefs, 'local', 'angel')), { anthropic: true, 'openai-codex': false, zai: false })
-  assert.deepEqual(plain(gaugePreferencesForScope(prefs, 'local', 'phoenix')), { anthropic: false, 'openai-codex': false, zai: true })
-  assert.deepEqual(plain(gaugePreferencesForScope(prefs, 'remote', 'angel')), { anthropic: false, 'openai-codex': true, zai: false })
+  assert.equal(statusBarEnabledForScope(prefs, 'local', 'angel'), false)
+  assert.equal(statusBarEnabledForScope(prefs, 'local', 'phoenix'), true)
+  assert.equal(statusBarEnabledForScope(prefs, 'remote', 'angel'), true)
 })
 
-test('parsing drops unknown keys and updating preserves siblings', async () => {
-  const { parseGaugePreferences, updateGaugePreference, gaugePreferencesForScope } = await loadPlugin()
-  const key = JSON.stringify(['local', 'angel'])
-  let prefs = parseGaugePreferences({ version: 1, scopes: { [key]: { anthropic: true, zai: true, future: true } } })
-  prefs = updateGaugePreference(prefs, 'local', 'angel', 'openai-codex', true)
+test('parsing drops malformed scope entries and unknown keys while preserving valid siblings', async () => {
+  const { parseStatusBarPreference, updateStatusBarPreference, statusBarEnabledForScope } = await loadPlugin()
+  const angelKey = JSON.stringify(['local', 'angel'])
+  const phoenixKey = JSON.stringify(['local', 'phoenix'])
+  let prefs = parseStatusBarPreference({
+    version: 2,
+    scopes: {
+      [angelKey]: { enabled: false, extra: 'drop' },
+      [phoenixKey]: { enabled: 'not-a-boolean' }
+    }
+  })
+  assert.equal(statusBarEnabledForScope(prefs, 'local', 'angel'), false)
+  assert.equal(statusBarEnabledForScope(prefs, 'local', 'phoenix'), true)
+  assert.equal(Object.hasOwn(prefs.scopes[angelKey], 'extra'), false)
+  assert.equal(Object.hasOwn(prefs.scopes, phoenixKey), false)
 
-  assert.deepEqual(plain(gaugePreferencesForScope(prefs, 'local', 'angel')), { anthropic: true, 'openai-codex': true, zai: true })
-  assert.equal(Object.hasOwn(prefs.scopes[key], 'future'), false)
-})
-
-test('an unsupported provider update is ignored', async () => {
-  const { parseGaugePreferences, updateGaugePreference } = await loadPlugin()
-  const before = parseGaugePreferences()
-  assert.deepEqual(plain(updateGaugePreference(before, 'local', 'angel', 'future', true)), plain(before))
+  prefs = updateStatusBarPreference(prefs, 'local', 'phoenix', false)
+  assert.equal(statusBarEnabledForScope(prefs, 'local', 'angel'), false)
+  assert.equal(statusBarEnabledForScope(prefs, 'local', 'phoenix'), false)
 })

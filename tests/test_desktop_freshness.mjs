@@ -15,10 +15,38 @@ export const atom = initial => {
   let value = initial
   const listeners = new Set()
   return { get: () => value, set: next => { value = next; listeners.forEach(fn => fn()) },
+    listen: fn => { listeners.add(fn); return () => listeners.delete(fn) },
     subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) } }
 }
 export const useValue = store => React.useSyncExternalStore(store.subscribe, store.get)
-export const host = { state: { profile: atom('angel'), connectionId: atom('local') }, navigate(path) { window.navigatedTo = path } }
+const eventListeners = new Map()
+export const emitHostEvent = event => {
+  for (const fn of eventListeners.get(event.type) || []) fn(event)
+}
+export const host = {
+  state: {
+    profile: atom('angel'),
+    connectionId: atom('local'),
+    focusedSessionId: atom('session-1'),
+    model: atom('claude-opus-5-5')
+  },
+  request: async (method, params) => {
+    if (method === 'model.options') {
+      const active = window.__activeChatModelOptions || {
+        provider: window.fixtureOptions?.activeProvider ?? window.fixtureOptions?.providerId ?? 'anthropic',
+        model: host.state.model.get()
+      }
+      return active
+    }
+    return null
+  },
+  onEvent: (type, fn) => {
+    if (!eventListeners.has(type)) eventListeners.set(type, new Set())
+    eventListeners.get(type).add(fn)
+    return () => eventListeners.get(type).delete(fn)
+  },
+  navigate(path) { window.navigatedTo = path }
+}
 export const ROUTES_AREA = 'routes', SIDEBAR_NAV_AREA = 'sidebar', PALETTE_AREA = 'palette'
 export const STATUSBAR_AREAS = { right: 'status-right' }
 export const bundles = {}
@@ -46,26 +74,40 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import plugin, { quotaQueryOptions } from './desktop/plugin.js'
-import { bundles } from '@hermes/plugin-sdk'
+import { bundles, host, emitHostEvent } from '@hermes/plugin-sdk'
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const registrations = [], disposers = []
 let calls = 0, age = window.fixtureOptions?.initialAge ?? 895
+const initialActiveProvider = window.fixtureOptions?.activeProvider ?? window.fixtureOptions?.providerId ?? 'anthropic'
+window.__activeChatModelOptions = { provider: initialActiveProvider, model: host.state.model.get() }
+if (window.fixtureOptions?.seedModelOptionsCache !== false) {
+  client.setQueryData(['model-options', 'angel', 'session-1', 'owner', 'local'], window.__activeChatModelOptions)
+}
 const ctx = {
   i18n: { register: values => Object.assign(bundles, values), t: key => key },
   registerMany: values => registrations.push(...values),
   onDispose: fn => disposers.push(fn),
-  storage: { get: () => ({ version: 1, scopes: { '["local","angel"]': Object.fromEntries(
-    (window.fixtureOptions?.providerIds ?? [window.fixtureOptions?.providerId ?? 'anthropic'])
-      .map(id => [id, window.fixtureOptions?.enabled !== false])) } }), set() {} },
+  onEvent: host.onEvent,
+  storage: { get: () => ({ version: 2, scopes: { '["local","angel"]': { enabled: window.fixtureOptions?.enabled !== false } } }), set() {} },
   rest: async url => {
     if (!url.startsWith('/quota?')) return { sessions: [], models: [], total_sessions: 0, totals: { total_tokens: 0 } }
     calls++
+    const ids = window.fixtureOptions?.providerIds ?? [window.fixtureOptions?.providerId ?? 'anthropic']
     return { schema_version: 3, profile: 'angel', profile_identity: { name: 'angel', id: 'b'.repeat(64) },
-      refresh_seconds: 60, providers: (window.fixtureOptions?.providerIds ?? [window.fixtureOptions?.providerId ?? 'anthropic']).map(id => ({ id, name: 'Fixture', status: 'ok',
-        fetched_at: window.fixtureOptions?.noFetchedAt ? null : new Date(Date.now() - age * 1000).toISOString(), age_seconds: age, facts: [{ value: 2, display: { label: { kind: 'message', code: 'fact.availableResets' } } }],
-        windows: [{ id: 'seven_day', group: id === 'openai-codex' ? 'Codex' : 'Claude', label: 'Weekly', period_seconds: 604800,
-          used_percent: window.fixtureOptions?.usage?.[id]?.used ?? 27,
-          reset_at: new Date(Date.now() + (window.fixtureOptions?.usage?.[id]?.resetHours ?? 24) * 3600000).toISOString() }] })) }
+      refresh_seconds: 60, providers: ids.map(id => {
+        if (id === 'google-ai-ultra') {
+          return { id, name: 'Google AI Ultra', status: 'unavailable', url: 'https://ai.dev/ultra',
+            fetched_at: null, age_seconds: null, facts: [], windows: [],
+            problem: { code: 'provider.noQuotaApi', params: {}, retryable: false } }
+        }
+        return { id, name: 'Fixture', status: 'ok',
+          fetched_at: window.fixtureOptions?.noFetchedAt ? null : new Date(Date.now() - age * 1000).toISOString(), age_seconds: age,
+          facts: [{ value: 2, display: { label: { kind: 'message', code: 'fact.availableResets' } } }],
+          windows: [{ id: 'seven_day', group: id === 'openai-codex' ? 'Codex' : 'Claude',
+            unit_code: id === 'zai' ? 'token' : 'percent', label: 'Weekly', period_seconds: 604800,
+            used_percent: window.fixtureOptions?.usage?.[id]?.used ?? 27,
+            reset_at: new Date(Date.now() + (window.fixtureOptions?.usage?.[id]?.resetHours ?? 24) * 3600000).toISOString() }] }
+      }) }
   }
 }
 plugin.register(ctx)
@@ -89,6 +131,20 @@ window.fixture = {
     return { fetchStatus: query.state.fetchStatus, error: query.state.error, calls,
       observers: query.getObserversCount(), fetchedAt: query.state.data?.providers[0].fetched_at, cachedStatus: query.state.data?.providers[0].status,
       cachedWindows: query.state.data?.providers[0].windows.length }
+  },
+  switchModel: (provider, model, sessionId = host.state.focusedSessionId.get()) => {
+    window.__activeChatModelOptions = { provider, model }
+    const scope = sessionId || 'global'
+    client.setQueryData(['model-options', 'angel', scope, 'owner', 'local'], { provider, model })
+    host.state.model.set(model)
+    if (sessionId) {
+      emitHostEvent({ type: 'session.updated', session_id: sessionId, profile: 'angel', payload: { operation: 'model', provider, model } })
+    }
+  },
+  switchSession: (sessionId, provider, model) => {
+    window.__activeChatModelOptions = { provider, model }
+    host.state.focusedSessionId.set(sessionId)
+    host.state.model.set(model)
   },
   pause: () => { onlineManager.setOnline(false); void client.refetchQueries({ queryKey: key }) },
   resume: () => { age = 0; onlineManager.setOnline(true) },
@@ -244,13 +300,13 @@ test('already expired successful responses are unavailable even with an idle err
 })
 
 for (const viewportWidth of [420, 800]) {
-  test(`three gauges retain a visible route at a clipped 160px status slot (${viewportWidth}px viewport)`, async t => {
-    const page = await browserFixture(t, { narrow: true, viewportWidth, surfaces: ['status-gauges'],
-      providerIds: ['anthropic', 'openai-codex', 'zai'] })
+  test(`active-chat gauge retains a visible compact route at a clipped 90px status slot (${viewportWidth}px viewport)`, async t => {
+    const page = await browserFixture(t, { narrow: true, viewportWidth, slotWidth: 90, surfaces: ['status-gauges'],
+      providerIds: ['anthropic', 'openai-codex', 'zai'], activeProvider: 'anthropic' })
     assert.equal(await page.locator('[data-provider-chip]:visible').count(), 0)
     const compact = page.locator('.pl-status-compact')
     assert.equal(await compact.isVisible(), true)
-    assert.match(await compact.innerText(), /Usage · 3/)
+    assert.equal((await compact.innerText()).trim(), 'Usage')
     const bounds = await compact.boundingBox()
     const slot = await page.locator('#status-gauges').boundingBox()
     assert.ok(bounds && slot && bounds.x >= slot.x && bounds.x + bounds.width <= slot.x + slot.width,
@@ -261,20 +317,21 @@ for (const viewportWidth of [420, 800]) {
   })
 }
 
-test('three gauges retain individual chips when the host grants enough status-bar width', async t => {
+test('active-chat gauge renders only the active provider chip when the host grants enough width', async t => {
   const page = await browserFixture(t, { narrow: true, viewportWidth: 1100, slotWidth: 620,
-    surfaces: ['status-gauges'], providerIds: ['anthropic', 'openai-codex', 'zai'] })
-  assert.equal(await page.locator('[data-provider-chip]:visible').count(), 3)
+    surfaces: ['status-gauges'], providerIds: ['anthropic', 'openai-codex', 'zai'], activeProvider: 'anthropic' })
+  assert.equal(await page.locator('[data-provider-chip]:visible').count(), 1)
+  assert.equal(await page.locator('[data-provider-chip=anthropic]:visible').count(), 1)
   assert.equal(await page.locator('.pl-status-compact').isVisible(), false)
   await page.evaluate(() => fixture.unmount())
 })
 
-test('two gauges show individual chips in a content-sized Desktop status-bar cluster', async t => {
+test('active-chat gauge shows a single chip in a content-sized Desktop status-bar cluster', async t => {
   const page = await browserFixture(t, { hostBar: {}, viewportWidth: 1300,
-    surfaces: ['status-gauges'], providerIds: ['anthropic', 'openai-codex'] })
-  assert.equal(await page.locator('[data-provider-chip]:visible').count(), 2)
+    surfaces: ['status-gauges'], providerIds: ['anthropic', 'openai-codex'], activeProvider: 'anthropic' })
+  assert.equal(await page.locator('[data-provider-chip]:visible').count(), 1)
   assert.equal(await page.locator('.pl-status-compact').isVisible(), false)
-  // Content-sized: the root receives exactly the width its one-line chips need.
+  // Content-sized: the root receives exactly the width its one-line chip needs.
   const gauges = await page.locator('.pl-status-gauges').boundingBox()
   const chips = await page.locator('.pl-status-chips').boundingBox()
   assert.ok(gauges && chips && chips.width > 0 && gauges.width + 0.5 >= chips.width,
@@ -282,16 +339,15 @@ test('two gauges show individual chips in a content-sized Desktop status-bar clu
   await page.evaluate(() => fixture.unmount())
 })
 
-test('two gauges render one line each like the host context gauge at the real status-bar height', async t => {
-  // Sample values: Claude 55% used at 49% pace,
-  // GPT 47% at 11%. resetHours places each weekly window at that pace point.
+test('footer bar shows only the selected chat provider like the context gauge and switches live on model/provider changes', async t => {
   const screenshot = process.env.PL_GAUGES_SCREENSHOT
   const page = await browserFixture(t, { hostBar: {}, viewportWidth: 1300, viewportHeight: 40, contextGauge: true,
-    deviceScaleFactor: screenshot ? 2 : 1, surfaces: ['status-gauges'], providerIds: ['anthropic', 'openai-codex'],
+    deviceScaleFactor: screenshot ? 2 : 1, surfaces: ['status-gauges'],
+    providerIds: ['anthropic', 'openai-codex', 'zai', 'google-ai-ultra'],
+    activeProvider: 'anthropic',
     usage: { anthropic: { used: 55, resetHours: 86 }, 'openai-codex': { used: 47, resetHours: 150 } } })
-  assert.equal(await page.locator('[data-provider-chip]:visible').count(), 2, 'both chips are visible')
-  assert.equal(await page.locator('.pl-status-compact').isVisible(), false)
-  const layout = await page.evaluate(() => {
+
+  const inspect = () => page.evaluate(() => {
     const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: r.bottom, height: r.height, width: r.width, centre: (r.top + r.bottom) / 2 } }
     const styleOf = el => { const s = getComputedStyle(el); return { fontFamily: s.fontFamily, fontSize: s.fontSize, lineHeight: s.lineHeight,
       height: s.height, paddingLeft: s.paddingLeft, paddingRight: s.paddingRight, columnGap: s.columnGap, borderRadius: s.borderRadius,
@@ -312,7 +368,7 @@ test('two gauges render one line each like the host context gauge at the real st
     const root = document.querySelector('.pl-status-gauges')
     return {
       bar: rect(document.getElementById('bar')),
-      root: { ...rect(root), scrollHeight: root.scrollHeight, clientHeight: root.clientHeight },
+      root: root && { ...rect(root), scrollHeight: root.scrollHeight, clientHeight: root.clientHeight },
       replica: { ...rect(replica), style: styleOf(replica), detail: replica.lastChild.textContent, text: textRects(replica) },
       chips: [...document.querySelectorAll('[data-provider-chip]')].map(chip => ({
         id: chip.dataset.providerChip, text: chip.textContent, title: chip.title, box: rect(chip), style: styleOf(chip),
@@ -322,59 +378,83 @@ test('two gauges render one line each like the host context gauge at the real st
       }))
     }
   })
-  if (screenshot) {
-    await page.locator('#bar').screenshot({ path: screenshot, animations: 'disabled' })
-    // The host paints its grey item box on hover (hover:bg-(--chrome-action-hover)).
-    await page.locator('[data-provider-chip=anthropic]').hover()
-    await page.locator('#bar').screenshot({ path: screenshot.replace(/\.png$/, '-hover.png'), animations: 'disabled' })
-    await page.locator('[data-host-replica=context-usage]').hover()
-    await page.locator('#bar').screenshot({ path: screenshot.replace(/\.png$/, '-hover-context.png'), animations: 'disabled' })
-  }
-  const detail = JSON.stringify(layout.chips.map(chip => ({ id: chip.id, text: chip.text, box: chip.box, lines: chip.lines })))
-  assert.equal(layout.bar.height, 20, 'host footer h-5 at the default 1rem base size')
-  assert.equal(layout.chips.length, 2)
-  for (const chip of layout.chips) {
-    assert.ok(chip.box.height <= layout.bar.height + 0.5, `${chip.id} chip height ${chip.box.height} exceeds the ${layout.bar.height}px bar: ${detail}`)
-    assert.ok(chip.box.top >= layout.bar.top - 0.5 && chip.box.bottom <= layout.bar.bottom + 0.5, `${chip.id} chip leaves the bar: ${detail}`)
+
+  const assertSingleLineGauge = (layout, expectedId, expectedLabel, expectedPercent, expectedPace) => {
+    const detail = JSON.stringify(layout.chips.map(chip => ({ id: chip.id, text: chip.text, box: chip.box, lines: chip.lines })))
+    assert.equal(layout.bar.height, 20, 'host footer h-5 at the default 1rem base size')
+    assert.equal(layout.chips.length, 1, `only the active provider chip renders: ${detail}`)
+    const chip = layout.chips[0]
+    assert.equal(chip.id, expectedId)
+    assert.ok(chip.box.height <= layout.bar.height + 0.5, `${chip.id} chip height exceeds bar: ${detail}`)
+    assert.ok(chip.box.top >= layout.bar.top - 0.5 && chip.box.bottom <= layout.bar.bottom + 0.5, `${chip.id} chip leaves bar: ${detail}`)
     assert.ok(chip.scrollHeight <= chip.clientHeight, `${chip.id} chip overflows vertically: ${detail}`)
-    assert.ok(chip.lines.length > 0)
     for (const line of chip.lines) {
-      assert.ok(line.top >= layout.bar.top - 0.5 && line.bottom <= layout.bar.bottom + 0.5, `${chip.id} text "${line.text}" is clipped by the bar: ${detail}`)
-      assert.ok(Math.abs(line.centre - chip.lines[0].centre) <= 1, `${chip.id} text "${line.text}" is on another line: ${detail}`)
+      assert.ok(line.top >= layout.bar.top - 0.5 && line.bottom <= layout.bar.bottom + 0.5, `${chip.id} text clipped: ${detail}`)
+      assert.ok(Math.abs(line.centre - chip.lines[0].centre) <= 1, `${chip.id} text wrapped: ${detail}`)
     }
     const { label, bar, percent, pace } = chip.parts
-    assert.ok(label && bar && percent && pace, `${chip.id} names label, bar, primary % and bracket %: ${detail}`)
-    assert.equal(label.text, chip.id === 'anthropic' ? 'Claude' : 'GPT')
+    assert.equal(label.text, expectedLabel)
     assert.match(bar.text, /^\[[█░]{10}\]$/)
-    assert.match(percent.text, /^\d+%$/)
-    assert.match(pace.text, /^\[\d+%\]$/)
-    for (const item of [bar, percent, pace]) assert.ok(Math.abs(item.centre - label.centre) <= 1, `${chip.id} parts share one row: ${detail}`)
-    assert.ok(label.left < bar.left && bar.left < percent.left && percent.left < pace.left, `${chip.id} reads label [bar] % [%]`)
-    assert.doesNotMatch(chip.text, /7d|·/, 'window label moves to the tooltip')
+    assert.equal(percent.text, expectedPercent)
+    assert.equal(pace.text, expectedPace)
+    assert.ok(label.left < bar.left && bar.left < percent.left && percent.left < pace.left)
+    assert.doesNotMatch(chip.text, /7d|·/)
     assert.match(chip.title, /Weekly window/)
-    // Same chrome as the host's context gauge (STATUSBAR_ACTION_CLASS).
     for (const key of ['fontFamily', 'fontSize', 'lineHeight', 'height', 'paddingLeft', 'paddingRight', 'columnGap', 'borderRadius', 'backgroundColor', 'display', 'alignItems']) {
       assert.equal(chip.style[key], layout.replica.style[key], `${chip.id} ${key} matches the context gauge`)
     }
     assert.ok(Math.abs(chip.box.height - layout.replica.height) <= 0.5 && Math.abs(label.centre - layout.replica.text[0].centre) <= 1)
+    assert.ok(layout.root.scrollHeight <= layout.root.clientHeight)
   }
-  assert.deepEqual(layout.chips.map(chip => [chip.parts.percent.text, chip.parts.pace.text]), [['55%', '[49%]'], ['47%', '[11%]']])
-  assert.match(layout.replica.detail, /^\[[█░]{10}\] ~\d+%$/, 'context gauge uses the same bracketed 10-cell bar')
-  assert.ok(layout.root.scrollHeight <= layout.root.clientHeight, 'gauge root does not overflow vertically')
+
+  // 1. Starts on Claude only (not GPT, Z.ai, or Google AI Ultra).
+  assert.equal(await page.locator('.pl-status-compact').isVisible(), false)
+  assertSingleLineGauge(await inspect(), 'anthropic', 'Claude', '55%', '[49%]')
+  if (screenshot) {
+    await page.locator('#bar').screenshot({ path: screenshot, animations: 'disabled' })
+  }
+
+  // 2. Switch model/provider in the same chat to OpenAI Codex -> chip switches to GPT immediately.
+  await page.evaluate(() => fixture.switchModel('openai-codex', 'gpt-6.2-sol'))
+  await page.waitForSelector('[data-provider-chip=openai-codex]', { timeout: 2000 })
+  assertSingleLineGauge(await inspect(), 'openai-codex', 'GPT', '47%', '[11%]')
+  if (screenshot) {
+    await page.locator('#bar').screenshot({ path: screenshot.replace(/\.png$/, '-gpt.png'), animations: 'disabled' })
+  }
+
+  // 3. Switch model/provider to Google AI Ultra -> chip switches to Gemini Ultra · No quota API on one line.
+  await page.evaluate(() => fixture.switchModel('google-ai-ultra', 'gemini-4-neon'))
+  await page.waitForSelector('[data-provider-chip=google-ai-ultra]', { timeout: 2000 })
+  const ultraLayout = await inspect()
+  assert.equal(ultraLayout.chips.length, 1)
+  assert.equal(ultraLayout.chips[0].id, 'google-ai-ultra')
+  assert.equal(ultraLayout.chips[0].text, 'Gemini UltraNo quota API')
+  assert.ok(ultraLayout.chips[0].box.height <= ultraLayout.bar.height + 0.5)
+  assert.ok(ultraLayout.chips[0].scrollHeight <= ultraLayout.chips[0].clientHeight)
+  for (const line of ultraLayout.chips[0].lines) {
+    assert.ok(Math.abs(line.centre - ultraLayout.chips[0].lines[0].centre) <= 1)
+  }
+  if (screenshot) {
+    await page.locator('#bar').screenshot({ path: screenshot.replace(/\.png$/, '-ultra.png'), animations: 'disabled' })
+  }
+
+  // 4. Switch to an unsupported provider -> footer chip hides cleanly.
+  await page.evaluate(() => fixture.switchModel('openrouter', 'meta/llama-4'))
+  await page.waitForFunction(() => document.querySelectorAll('[data-provider-chip]').length === 0, null, { timeout: 2000 })
   await page.evaluate(() => fixture.unmount())
 })
 
-test('two gauges still fall back to the compact route when the Desktop status bar is crowded', async t => {
-  const page = await browserFixture(t, { hostBar: { leftWidth: 1150 }, viewportWidth: 1300,
-    surfaces: ['status-gauges'], providerIds: ['anthropic', 'openai-codex'] })
+test('active-chat gauge still falls back to the compact route when the Desktop status bar is crowded', async t => {
+  const page = await browserFixture(t, { hostBar: { leftWidth: 1210 }, viewportWidth: 1300,
+    surfaces: ['status-gauges'], providerIds: ['anthropic', 'openai-codex'], activeProvider: 'anthropic' })
   assert.equal(await page.locator('[data-provider-chip]:visible').count(), 0)
   const compact = page.locator('.pl-status-compact')
   assert.equal(await compact.isVisible(), true)
-  assert.match(await compact.innerText(), /Usage · 2/)
+  assert.equal((await compact.innerText()).trim(), 'Usage')
   await page.evaluate(() => fixture.unmount())
 })
 
-test('default-off mounted status root makes zero quota requests while time advances', async t => {
+test('disabled status bar makes zero quota requests while time advances', async t => {
   const page = await browserFixture(t, { enabled: false, surfaces: ['status-gauges'] })
   await page.clock.runFor(901000)
   const state = await page.evaluate(() => fixture.state())

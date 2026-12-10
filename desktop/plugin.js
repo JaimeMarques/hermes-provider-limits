@@ -5,17 +5,19 @@ import { host, atom, useValue, useQuery, useQueryClient, usePluginI18n, useI18n,
 const ID = 'provider-limits'
 const PATH = '/provider-limits'
 const ALL_MODELS = '__provider_limits_all_models__'
-const PREFS_VERSION = 1
-const PREFS_STORAGE_KEY = 'statusGaugePreferences.v1'
-const GAUGE_PROVIDER_IDS = Object.freeze(['anthropic', 'openai-codex', 'zai'])
-export const DEFAULT_GAUGES = Object.freeze({ anthropic: false, 'openai-codex': false, zai: false })
-export const statusGaugePreferencesAtom = atom({ version: PREFS_VERSION, scopes: {} })
+const PREFS_VERSION = 2
+const PREFS_STORAGE_KEY = 'statusBarPreference.v2'
+export const SUPPORTED_PROVIDER_IDS = Object.freeze([
+  'openai-codex', 'anthropic', 'google-ai-ultra', 'deepseekv4pro', 'zai'
+])
+export const DEFAULT_STATUS_BAR_ENABLED = true
+export const statusBarPreferenceAtom = atom({ version: PREFS_VERSION, scopes: {} })
+export const activeChatProviderAtom = atom(null)
 let preferencesRegistration = null
 
 const preferenceScopeKey = (connection, profile) => JSON.stringify([connection, profile])
-const cleanGaugeScope = value => Object.fromEntries(GAUGE_PROVIDER_IDS.map(id => [id, value?.[id] === true]))
 
-export function parseGaugePreferences(raw) {
+export function parseStatusBarPreference(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.version !== PREFS_VERSION ||
       !raw.scopes || typeof raw.scopes !== 'object' || Array.isArray(raw.scopes)) {
     return { version: PREFS_VERSION, scopes: {} }
@@ -23,29 +25,274 @@ export function parseGaugePreferences(raw) {
   return {
     version: PREFS_VERSION,
     scopes: Object.fromEntries(Object.entries(raw.scopes)
-      .filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value))
-      .map(([key, value]) => [key, cleanGaugeScope(value)]))
+      .filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value) && typeof value.enabled === 'boolean')
+      .map(([key, value]) => [key, { enabled: value.enabled }]))
   }
 }
 
-export function gaugePreferencesForScope(preferences, connection, profile) {
-  return cleanGaugeScope(preferences?.scopes?.[preferenceScopeKey(connection, profile)])
+export function statusBarEnabledForScope(preferences, connection, profile) {
+  const entry = preferences?.scopes?.[preferenceScopeKey(connection, profile)]
+  return typeof entry?.enabled === 'boolean' ? entry.enabled : DEFAULT_STATUS_BAR_ENABLED
 }
 
-export function updateGaugePreference(preferences, connection, profile, providerId, enabled) {
-  if (!GAUGE_PROVIDER_IDS.includes(providerId)) return preferences
-  const parsed = parseGaugePreferences(preferences)
+export function updateStatusBarPreference(preferences, connection, profile, enabled) {
+  const parsed = parseStatusBarPreference(preferences)
   const key = preferenceScopeKey(connection, profile)
   return {
     version: PREFS_VERSION,
-    scopes: { ...parsed.scopes, [key]: { ...gaugePreferencesForScope(parsed, connection, profile), [providerId]: enabled === true } }
+    scopes: { ...parsed.scopes, [key]: { enabled: enabled === true } }
   }
 }
 
-export function setGaugePreference(connection, profile, providerId, enabled) {
-  const next = updateGaugePreference(statusGaugePreferencesAtom.get(), connection, profile, providerId, enabled)
-  statusGaugePreferencesAtom.set(next)
+export function setStatusBarPreference(connection, profile, enabled) {
+  const next = updateStatusBarPreference(statusBarPreferenceAtom.get(), connection, profile, enabled)
+  statusBarPreferenceAtom.set(next)
   preferencesRegistration?.storage?.set(PREFS_STORAGE_KEY, next)
+}
+
+const SESSION_PROVIDER_ALIASES = Object.freeze({
+  'openai-codex': 'openai-codex',
+  codex: 'openai-codex',
+  anthropic: 'anthropic',
+  claude: 'anthropic',
+  'claude-code': 'anthropic',
+  'google-ai-ultra': 'google-ai-ultra',
+  google_ai_ultra: 'google-ai-ultra',
+  zai: 'zai',
+  'z-ai': 'zai',
+  'z.ai': 'zai',
+  glm: 'zai',
+  zhipu: 'zai',
+  deepseekv4pro: 'deepseekv4pro'
+})
+
+const SESSION_HOST_PROVIDERS = Object.freeze({
+  'chatgpt.com': 'openai-codex',
+  'api.anthropic.com': 'anthropic',
+  'api.deepseekv4pro.com': 'deepseekv4pro',
+  'deepseekv4pro.com': 'deepseekv4pro',
+  'api.z.ai': 'zai',
+  'open.bigmodel.cn': 'zai'
+})
+
+export function normalizeSessionProvider(raw, providers = [], baseUrl = null) {
+  if (typeof raw === 'string') {
+    const clean = raw.trim().toLowerCase()
+    if (clean) {
+      if (Object.hasOwn(SESSION_PROVIDER_ALIASES, clean)) return SESSION_PROVIDER_ALIASES[clean]
+      const routeName = clean.startsWith('custom:') ? clean.slice(7).trim() : clean
+      if (routeName && Array.isArray(providers)) {
+        const matched = providers.find(item =>
+          typeof item?.route === 'string' && item.route.trim().toLowerCase() === routeName
+        )
+        if (matched?.id && SUPPORTED_PROVIDER_IDS.includes(matched.id)) return matched.id
+      }
+    }
+  }
+  if (typeof baseUrl === 'string' && baseUrl.trim()) {
+    try {
+      const hostname = new URL(baseUrl.trim()).hostname.toLowerCase()
+      if (Object.hasOwn(SESSION_HOST_PROVIDERS, hostname)) return SESSION_HOST_PROVIDERS[hostname]
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+  return null
+}
+
+function isCustomProviderCandidate(selection) {
+  const raw = typeof selection?.provider === 'string' ? selection.provider.trim().toLowerCase() : ''
+  return raw === 'custom' || raw.startsWith('custom:')
+}
+
+function selectionFromModelOptions(options, currentModel = '') {
+  if (!options || typeof options !== 'object') return null
+  const rawProvider = typeof options.provider === 'string' ? options.provider.trim() : ''
+  const providers = Array.isArray(options.providers) ? options.providers : []
+  if (rawProvider) {
+    const match = providers.find(row =>
+      row?.slug === rawProvider || row?.name === rawProvider ||
+      (Array.isArray(row?.aliases) && row.aliases.includes(rawProvider))
+    )
+    return {
+      provider: rawProvider,
+      baseUrl: match?.base_url || options.base_url || null,
+      model: typeof options.model === 'string' ? options.model : ''
+    }
+  }
+  const model = typeof currentModel === 'string' ? currentModel.trim() : ''
+  if (model && providers.length) {
+    const matches = providers.filter(row => Array.isArray(row?.models) && row.models.includes(model))
+    if (matches.length === 1 && typeof matches[0]?.slug === 'string' && matches[0].slug.trim()) {
+      return { provider: matches[0].slug.trim(), baseUrl: matches[0].base_url || null, model }
+    }
+  }
+  return null
+}
+
+export function readCachedModelOptions(queryClient, profile, sessionId, connection) {
+  if (!queryClient || typeof queryClient.getQueryData !== 'function') return null
+  const profileKey = String(profile || '').trim() || 'default'
+  const ownerKey = String(connection || '').trim()
+  const scope = sessionId || 'global'
+  const keys = ownerKey
+    ? [['model-options', profileKey, scope, 'owner', ownerKey], ['model-options', profileKey, scope]]
+    : [['model-options', profileKey, scope]]
+  for (const key of keys) {
+    const cached = queryClient.getQueryData(key)
+    if (cached && typeof cached === 'object') return cached
+  }
+  return null
+}
+
+const SESSION_PROVIDER_TIMEOUT_MS = 4000
+
+export function readSessionProviderFromHost(hostApi, sessionId, timeoutMs = SESSION_PROVIDER_TIMEOUT_MS) {
+  if (!hostApi || typeof hostApi.request !== 'function') return Promise.resolve(null)
+  const budget = Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : SESSION_PROVIDER_TIMEOUT_MS
+  return new Promise(resolve => {
+    let settled = false
+    const done = value => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => done(null), budget)
+    let request
+    try {
+      const params = sessionId ? { session_id: sessionId } : {}
+      request = hostApi.request('model.options', params)
+    } catch {
+      done(null)
+      return
+    }
+    Promise.resolve(request).then(
+      res => done(selectionFromModelOptions(res)),
+      () => done(null)
+    )
+  })
+}
+
+function subscribeAtom(target, listener) {
+  if (!target) return () => {}
+  if (typeof target.listen === 'function') return target.listen(listener)
+  if (typeof target.subscribe === 'function') return target.subscribe(listener)
+  return () => {}
+}
+
+function selectionsEqual(a, b) {
+  return (a?.provider || null) === (b?.provider || null) && (a?.baseUrl || null) === (b?.baseUrl || null)
+}
+
+export function watchActiveChatProvider({ hostApi, ctx, queryClient, profile, connection, onChange }) {
+  let live = true
+  let seq = 0
+  let last = undefined
+  const focusAtom = hostApi?.state?.focusedSessionId || hostApi?.state?.activeSessionId || null
+  const modelAtom = hostApi?.state?.model || null
+
+  const publish = next => {
+    if (!live) return
+    const normalized = next?.provider || next?.baseUrl
+      ? { provider: next.provider || null, baseUrl: next.baseUrl || null }
+      : null
+    if (last !== undefined && selectionsEqual(last, normalized)) return
+    last = normalized
+    onChange(normalized)
+  }
+
+  const currentSessionId = () => typeof focusAtom?.get === 'function' ? focusAtom.get() || null : null
+  const currentModel = () => typeof modelAtom?.get === 'function' ? modelAtom.get() || '' : ''
+
+  const sync = ({ preferCache = true } = {}) => {
+    const sessionId = currentSessionId()
+    const model = currentModel()
+    const cached = selectionFromModelOptions(readCachedModelOptions(queryClient, profile, sessionId, connection), model)
+    if (cached) {
+      publish(cached)
+      const cacheMatchesModel = !model || !cached.model || cached.model === model
+      if (preferCache && cached.provider.toLowerCase() !== 'custom' && (!sessionId || cacheMatchesModel)) {
+        seq += 1
+        return
+      }
+    }
+    const ticket = ++seq
+    readSessionProviderFromHost(hostApi, sessionId).then(resolved => {
+      if (!live || ticket !== seq) return
+      const freshCached = selectionFromModelOptions(
+        readCachedModelOptions(queryClient, profile, sessionId, connection),
+        currentModel()
+      )
+      if (!sessionId && freshCached) {
+        publish(freshCached)
+        return
+      }
+      if (resolved) {
+        publish(resolved)
+      } else if (!freshCached) {
+        publish(null)
+      }
+    })
+  }
+
+  sync()
+  const offFocus = subscribeAtom(focusAtom, () => {
+    const sessionId = currentSessionId()
+    const cached = selectionFromModelOptions(
+      readCachedModelOptions(queryClient, profile, sessionId, connection),
+      currentModel()
+    )
+    if (!cached) publish(null)
+    sync()
+  })
+  const offModel = subscribeAtom(modelAtom, () => sync())
+  const cache = queryClient?.getQueryCache?.()
+  const offCache = typeof cache?.subscribe === 'function'
+    ? cache.subscribe(event => {
+        if (event?.query?.queryKey?.[0] !== 'model-options') return
+        const sessionId = currentSessionId()
+        const cached = selectionFromModelOptions(
+          readCachedModelOptions(queryClient, profile, sessionId, connection),
+          currentModel()
+        )
+        if (cached) {
+          seq += 1
+          publish(cached)
+        }
+      })
+    : () => {}
+
+  const onEvent = ctx?.onEvent || hostApi?.onEvent
+  const handleGatewayEvent = event => {
+    if (!event || typeof event !== 'object') return
+    if (event.profile && profile && event.profile !== profile) return
+    const sessionId = currentSessionId()
+    if (sessionId && event.session_id && event.session_id !== sessionId) return
+    if (!sessionId && event.session_id) return
+    const payload = event.payload
+    if (!payload || typeof payload !== 'object') return
+    if (event.type === 'session.updated' && payload.operation !== 'model' && typeof payload.provider !== 'string') return
+    const provider = typeof payload.provider === 'string' ? payload.provider.trim() : ''
+    if (!provider) return
+    if (provider.toLowerCase() === 'custom') {
+      sync({ preferCache: false })
+      return
+    }
+    seq += 1
+    publish({ provider, baseUrl: typeof payload.base_url === 'string' ? payload.base_url : null })
+  }
+  const offInfo = typeof onEvent === 'function' ? onEvent('session.info', handleGatewayEvent) : () => {}
+  const offUpdated = typeof onEvent === 'function' ? onEvent('session.updated', handleGatewayEvent) : () => {}
+
+  return () => {
+    live = false
+    offFocus()
+    offModel()
+    offCache()
+    offInfo()
+    offUpdated()
+  }
 }
 
 export const LOCALES = {
@@ -59,14 +306,19 @@ export const LOCALES = {
     action: { refresh: 'Refresh', refreshing: 'Refreshing…' },
     statusBar: {
       title: 'Status bar',
-      description: 'Choose which compact quota summaries appear at the bottom of Hermes. These choices are saved separately for each connection and profile.',
-      defaultOff: 'New profiles start with every gauge off. Turning a gauge off hides it; the full Usage page remains available.',
+      description: 'Show a compact quota bar in the bottom status bar for the provider selected in the current chat. Switches automatically when you change chats, models, or providers. Saved separately for each connection and profile.',
+      activeChatLabel: 'Active chat provider',
+      note: 'When the current chat uses a provider with no live quota API (such as Google AI Ultra), the bar links to local Hermes usage. Turning this off hides the bar; the full Usage page remains available.',
       provider: {
         anthropic: 'Claude',
         'openai-codex': 'GPT',
+        'google-ai-ultra': 'Gemini Ultra',
+        deepseekv4pro: 'DeepSeek',
         zai: 'GLM / Z.ai'
       },
       backendUnavailable: 'Usage backend unavailable for this connection and profile.',
+      noQuotaApi: 'No quota API',
+      openUsage: 'Open usage page',
       usageTitle: provider => `${provider} usage`,
       weekly: 'Weekly window',
       weeklyShort: '7d',
@@ -94,7 +346,7 @@ export const LOCALES = {
       autoRefresh: (minuteText, _minutes) => `Automatic refresh · ${minuteText} min`,
       loading: 'Checking the active providers in this profile…',
       noProvidersTitle: 'No supported providers are active',
-      noProvidersBody: 'Enable Codex, Claude, deepseekv4pro.com, or Z.ai in this profile’s model settings. The dashboard uses Hermes credentials and never asks for separate keys.',
+      noProvidersBody: 'Enable Codex, Claude, Google AI Ultra, deepseekv4pro.com, or Z.ai in this profile’s model settings. The dashboard uses Hermes credentials and never asks for separate keys.',
       providersAria: 'Active providers',
       footer: (secondText, _seconds) => `Only providers configured and active in this profile are shown. Limits come from each provider API; a percentage cannot reveal a token ceiling. Different windows and models are never combined. Credentials remain in the backend. Refresh respects the ${secondText}-second cache.`
     },
@@ -110,6 +362,7 @@ export const LOCALES = {
       plan: plan => `Plan ${plan}`,
       openaiPlan: 'ChatGPT subscription',
       anthropicPlan: 'Claude subscription',
+      googleUltraPlan: 'Google AI Ultra plan',
       staleNotice: 'The refresh failed. The values below are from the previous successful update.',
       source: source => `Source: ${source}`,
       fetchedAt: date => `Fetched ${date}`,
@@ -183,7 +436,7 @@ export const LOCALES = {
       upstream: { rateLimited: 'Usage requests are temporarily rate-limited by the provider.', http: (statusText, _status) => `The usage API returned HTTP ${statusText}.` },
       response: { invalidJson: 'The provider did not return valid usage JSON.', unexpectedShape: 'The provider returned an unexpected usage response.', tooLarge: 'The usage response was too large.' },
       security: { redirectBlocked: 'The usage endpoint redirected; the request was stopped for safety.', endpointNotAllowed: 'The usage endpoint is not allowed.' },
-      provider: { endpointMismatch: 'The configured credential does not match this provider endpoint.', queryRejected: 'The provider rejected the quota request.', noLimits: 'The provider returned no limits or balances for this account.', fetchFailed: 'Unable to retrieve usage with the credentials in this profile. Check the provider in Hermes.', siteSessionRequired: 'Quota requires a signed-in website session; the Hermes API key cannot access this data. Open the provider to inspect it. No quota was estimated.' },
+      provider: { endpointMismatch: 'The configured credential does not match this provider endpoint.', queryRejected: 'The provider rejected the quota request.', noLimits: 'The provider returned no limits or balances for this account.', noQuotaApi: 'Google AI Ultra does not expose a live quota API. Local Hermes usage history is shown below; no quota was estimated.', fetchFailed: 'Unable to retrieve usage with the credentials in this profile. Check the provider in Hermes.', siteSessionRequired: 'Quota requires a signed-in website session; the Hermes API key cannot access this data. Open the provider to inspect it. No quota was estimated.' },
       history: { providerInactive: 'This provider is not active in the selected profile.', readFailed: 'The local Hermes usage record could not be read. Try again.' }
     },
     history: {
@@ -247,6 +500,7 @@ const LEGACY_PROBLEMS = new Map([
   ['O dashboard DeepSeek não devolveu a lista de planos esperada.', ['response.unexpectedShape', false]],
   ['A quota requer sessão iniciada no site deepseekv4pro.com; a API key do Hermes não dá acesso a estes dados. Consulte «Abrir no fornecedor». Nenhuma quota foi estimada.', ['provider.siteSessionRequired', false]],
   ['O fornecedor não devolveu limites ou saldos para esta conta.', ['provider.noLimits', false]],
+  ['A Google AI Ultra não disponibiliza uma API de consulta de quota. O histórico local do Hermes continua disponível abaixo; nenhuma quota foi estimada.', ['provider.noQuotaApi', false]],
   ['Não foi possível obter a utilização com as credenciais deste perfil. Verifique o fornecedor no Hermes.', ['provider.fetchFailed', false]],
   ['Não foi possível ler o registo local do Hermes. Tente novamente.', ['history.readFailed', true]],
   ['Fornecedor não ativo neste perfil.', ['history.providerInactive', false]]
@@ -524,7 +778,7 @@ export const CSS = `
 .pl-loading{padding:32px 0;color:var(--ui-text-secondary);font-size:13px}
 .pl-loading-lines{display:grid;gap:18px;margin-top:24px}.pl-loading-lines span{display:block;height:8px;background:var(--ui-bg-quaternary);border-radius:3px;width:100%}
 .pl-footer{border-top:1px solid var(--ui-stroke-tertiary);padding-top:20px;font-size:11px;line-height:1.7;color:var(--ui-text-tertiary);max-width:75ch}
-.pl-gauge-settings{border-top:1px solid var(--ui-stroke-tertiary);padding:24px 0 28px}.pl-gauge-settings h2{font-size:19px;font-weight:600;margin:0 0 7px}.pl-gauge-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:18px}.pl-gauge-option{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--ui-stroke-tertiary);border-radius:6px;font-size:12px}.pl-gauge-note{margin:12px 0 0;color:var(--ui-text-tertiary);font-size:11px;line-height:1.5}
+.pl-gauge-settings{border-top:1px solid var(--ui-stroke-tertiary);padding:24px 0 28px}.pl-gauge-settings h2{font-size:19px;font-weight:600;margin:0 0 7px}.pl-gauge-grid{display:grid;grid-template-columns:minmax(0,360px);gap:10px;margin-top:18px}.pl-gauge-option{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--ui-stroke-tertiary);border-radius:6px;font-size:12px}.pl-gauge-note{margin:12px 0 0;color:var(--ui-text-tertiary);font-size:11px;line-height:1.5}
 .pl-details{margin-top:12px;color:var(--ui-text-secondary);font-size:12px}.pl-details summary{cursor:pointer;padding:4px 0;list-style-position:inside}.pl-details dl{margin:8px 0;display:grid;gap:9px}.pl-details .pl-fact{display:flex;gap:16px;justify-content:space-between}.pl-details dt{margin:0}
 .pl-page :focus-visible{outline:2px solid var(--ui-accent);outline-offset:4px;border-radius:3px}
 .pl-page ::selection{background:var(--ui-accent);color:var(--ui-bg-primary)}
@@ -689,17 +943,18 @@ function Provider({ provider: p, ctx, tools }) {
   const statusKey = `quota.status.${p.status}`
   const statusValue = tools.t(statusKey)
   const status = statusValue === statusKey ? p.status : statusValue
-  const defaultPlan = { 'openai-codex': tools.t('quota.openaiPlan'), anthropic: tools.t('quota.anthropicPlan'), deepseekv4pro: 'deepseekv4pro.com', zai: 'Coding Plan' }[p.id]
+  const defaultPlan = { 'openai-codex': tools.t('quota.openaiPlan'), anthropic: tools.t('quota.anthropicPlan'), 'google-ai-ultra': tools.t('quota.googleUltraPlan'), deepseekv4pro: 'deepseekv4pro.com', zai: 'Coding Plan' }[p.id]
   const plan = providerPlanText(p, tools, defaultPlan)
   const facts = Array.isArray(p.facts) ? p.facts : []
   const listedFacts = facts.filter(fact => !resetLinkUrl(fact))
   const resetLinks = facts.map(resetLinkUrl).filter(Boolean)
+  const alertIcon = p.problem?.code === 'provider.noQuotaApi' ? 'info' : 'warning'
   return jsxs('section', { className: 'pl-section', 'aria-labelledby': `pl-${p.id}`, children: [
     jsxs('div', { className: 'pl-section-head', children: [
-      jsxs('div', { className: 'pl-identity', children: [h('span', { className: 'pl-mark', 'aria-hidden': true, children: { 'openai-codex': '>_', anthropic: 'Cl', deepseekv4pro: 'ds', zai: 'Z' }[p.id] }), jsxs('div', { children: [h('h2', { id: `pl-${p.id}`, children: p.name }), h('div', { className: 'pl-plan', children: plan })] })] }),
+      jsxs('div', { className: 'pl-identity', children: [h('span', { className: 'pl-mark', 'aria-hidden': true, children: { 'openai-codex': '>_', anthropic: 'Cl', 'google-ai-ultra': 'G', deepseekv4pro: 'ds', zai: 'Z' }[p.id] }), jsxs('div', { children: [h('h2', { id: `pl-${p.id}`, children: p.name }), h('div', { className: 'pl-plan', children: plan })] })] }),
       jsxs('div', { className: 'pl-status', children: [p.status === 'ok' && h('span', { className: 'pl-status-dot' }), status] })
     ] }),
-    (p.problem || p.error) && jsxs('div', { className: 'pl-alert', role: 'status', children: [h(Codicon, { name: 'warning' }), jsxs('div', { children: [p.status === 'stale' && h('strong', { children: tools.t('quota.staleNotice') }), localizedError(p.problem, p.error, tools)] })] }),
+    (p.problem || p.error) && jsxs('div', { className: 'pl-alert', role: 'status', children: [h(Codicon, { name: alertIcon }), jsxs('div', { children: [p.status === 'stale' && h('strong', { children: tools.t('quota.staleNotice') }), localizedError(p.problem, p.error, tools)] })] }),
     ...Array.from(groups, ([group, windows]) => jsxs('div', { className: 'pl-group', children: [h('h3', { className: 'pl-group-title', children: group }), h('div', { className: 'pl-windows', children: windows.map(w => h(Meter, { value: w, tools, providerId: p.id }, w.id)) })] }, group)),
     listedFacts.length > 0 && h('dl', { className: 'pl-facts', children: listedFacts.map((fact, i) => h(Fact, { fact, tools }, i)) }),
     resetLinks.length > 0 && h('div', { className: 'pl-facts', children: resetLinks.map(url => h(ResetLink, { url, ctx, tools }, url)) }),
@@ -825,6 +1080,9 @@ export function selectProviderWindows(provider) {
     weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
   } else if (provider?.id === 'zai') {
     relevant = windows.filter(item => item.unit_code === 'token')
+    weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
+  } else if (provider?.id === 'deepseekv4pro') {
+    relevant = windows
     weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
   } else {
     relevant = []
@@ -964,11 +1222,14 @@ function StatusWindow({ window, provider, tools, now }) {
 
 function ProviderGauge({ ctx, provider, query, profile, connection, tools, transportError = false }) {
   const now = Date.now()
+  const noQuotaApi = provider.problem?.code === 'provider.noQuotaApi'
   const { weekly, relevant } = selectProviderWindows(provider)
   const weeklyState = weekly ? quotaPaceState(weekly, provider.status, now) : null
   const used = weeklyState?.used === null || weeklyState?.used === undefined ? null : roundPercent(weeklyState.used)
   const usedText = used === null ? null : statusPercent(used, tools)
-  const providerLabel = tools.t(`statusBar.provider.${provider.id}`)
+  const providerLabelKey = `statusBar.provider.${provider.id}`
+  const providerLabelResolved = tools.t(providerLabelKey)
+  const providerLabel = providerLabelResolved === providerLabelKey ? (provider.name || provider.id) : providerLabelResolved
   const title = tools.t('statusBar.usageTitle', providerLabel)
   const nextRefresh = Date.parse(provider.next_refresh_at || '')
   const cooldown = Number.isFinite(nextRefresh) ? Math.max(0, (nextRefresh - now) / 1000) : 0
@@ -978,7 +1239,7 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
     ? `${tools.t('statusBar.freshness.stale')} · ${tools.t('statusBar.cachedAgo', compactDuration(age ?? 0, tools))}`
     : provider.status === 'ok'
       ? `${tools.t('statusBar.freshness.fresh')} · ${tools.t('statusBar.checkedAgo', compactDuration(age ?? 0, tools))}`
-      : tools.t('statusBar.freshness.unavailable')
+      : noQuotaApi ? tools.t('statusBar.noQuotaApi') : tools.t('statusBar.freshness.unavailable')
   const providerIssue = provider.problem || provider.error ? localizedError(provider.problem, provider.error, tools) : null
   const issue = providerIssue || (transportError ? tools.t('error.refreshBody') : null)
   const freshness = issue ? `${baseFreshness} · ${issue}` : baseFreshness
@@ -991,7 +1252,7 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
   // native tooltip, which reuses the popover's own window wording.
   const windowLabel = weekly ? statusWindowLabel(weekly, tools) : null
   const chipTitle = used === null
-    ? `${title} · ${tools.t('statusBar.unavailable')}`
+    ? `${title} · ${noQuotaApi ? tools.t('statusBar.noQuotaApi') : tools.t('statusBar.unavailable')}`
     : [title, weeklyState.allowance === null
       ? tools.t('statusBar.usedAria', windowLabel, usedText)
       : tools.t('statusBar.paceAria', windowLabel, usedText, statusPercent(weeklyState.allowance, tools)),
@@ -1001,7 +1262,10 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
       type: 'button', 'aria-label': title, title: chipTitle, 'data-provider-chip': provider.id,
       className: 'pl-status-chip inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground',
       children: used === null
-        ? `${providerLabel} · ${tools.t('statusBar.unavailable')}`
+        ? [
+            h('span', { className: 'pl-status-chip-label', children: providerLabel }),
+            h('span', { className: 'pl-status-chip-value', children: noQuotaApi ? tools.t('statusBar.noQuotaApi') : tools.t('statusBar.unavailable') })
+          ]
         : [
             h('span', { className: 'pl-status-chip-label', children: providerLabel }),
             jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': weeklyState.level, children: [
@@ -1015,8 +1279,10 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
     }) }),
     h(PopoverContent, { side: 'top', align: 'end', 'aria-label': title, className: 'pl-status-popover', children: [
       jsxs('div', { className: 'pl-status-popover-head', children: [h('h3', { children: title }), provider.plan && h('span', { children: provider.plan })] }),
-      relevant.length ? h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now }, `${window.id}:${window.period_seconds}`)) }) : h('p', { children: tools.t('statusBar.unavailable') }),
-      h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
+      relevant.length
+        ? h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now }, `${window.id}:${window.period_seconds}`)) })
+        : !noQuotaApi && h('p', { children: tools.t('statusBar.unavailable') }),
+      !noQuotaApi && h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
       ['anthropic', 'openai-codex'].includes(provider.id) && (resetUrl
         ? h('div', { className: 'pl-status-resets', children: h(ResetLink, { url: resetUrl, ctx, tools }) })
         : h('dl', { className: 'pl-status-resets', children: h(Fact, {
@@ -1026,10 +1292,25 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
           } }
         }) })),
       h('div', { className: 'pl-status-freshness', children: freshness }),
-      h(Button, { variant: 'secondary', size: 'sm', disabled: refreshDisabled, onClick: () => { if (!refreshDisabled) query.refetch() }, children: query.isFetching ? tools.t('action.refreshing') : cooldown > 0 ? tools.t('statusBar.refreshEligible', compactDuration(cooldown, tools)) : tools.t('action.refresh') }),
+      noQuotaApi
+        ? h(Button, { variant: 'secondary', size: 'sm', onClick: () => host.navigate(PATH), children: tools.t('statusBar.openUsage') })
+        : h(Button, { variant: 'secondary', size: 'sm', disabled: refreshDisabled, onClick: () => { if (!refreshDisabled) query.refetch() }, children: query.isFetching ? tools.t('action.refreshing') : cooldown > 0 ? tools.t('statusBar.refreshEligible', compactDuration(cooldown, tools)) : tools.t('action.refresh') }),
       h('div', { className: 'pl-status-provenance', children: tools.t('statusBar.provenance', profile, connection) })
     ] })
   ] })
+}
+
+function useTrackedChatProvider(ctx, queryClient, profile, connection) {
+  const selection = useValue(activeChatProviderAtom)
+  useEffect(() => watchActiveChatProvider({
+    hostApi: host,
+    ctx,
+    queryClient,
+    profile,
+    connection,
+    onChange: next => activeChatProviderAtom.set(next)
+  }), [ctx, queryClient, profile, connection])
+  return selection
 }
 
 export function StatusGaugeRoot({ ctx }) {
@@ -1038,16 +1319,20 @@ export function StatusGaugeRoot({ ctx }) {
   const hasConnectionState = Boolean(host.state.connectionId)
   const connectionValue = useValue(host.state.connectionId || host.state.profile)
   const connection = hasConnectionState ? connectionValue : null
-  const preferences = useValue(statusGaugePreferencesAtom)
-  const scoped = gaugePreferencesForScope(preferences, connection, profile)
-  const enabledIds = GAUGE_PROVIDER_IDS.filter(id => scoped[id])
-  const query = useQuery(quotaQueryOptions(ctx, connection, profile, enabledIds.length > 0))
-  const displayProviders = useQuotaProviders(query, enabledIds.length > 0)
+  const client = useQueryClient()
+  const preferences = useValue(statusBarPreferenceAtom)
+  const statusBarEnabled = statusBarEnabledForScope(preferences, connection, profile)
+  const chatSelection = useTrackedChatProvider(ctx, client, profile, connection)
+  const directProviderId = normalizeSessionProvider(chatSelection?.provider, [], chatSelection?.baseUrl)
+  const shouldQuery = statusBarEnabled && (Boolean(directProviderId) || isCustomProviderCandidate(chatSelection))
+  const query = useQuery(quotaQueryOptions(ctx, connection, profile, shouldQuery))
+  const displayProviders = useQuotaProviders(query, shouldQuery)
+  const activeProviderId = normalizeSessionProvider(chatSelection?.provider, displayProviders, chatSelection?.baseUrl)
   // The root asks the host's content-sized right cluster for its chips' own
   // width. When the bar is too crowded to grant it, the host shrinks the root
   // below that width; the chips then stay in layout but invisible (so the
   // requested width, and this measurement, cannot oscillate) and the compact
-  // "Usage · N" route covers the root instead.
+  // "Usage" route covers the root instead.
   const [rootNode, setRootNode] = useState(null)
   const [crowded, setCrowded] = useState(false)
   useEffect(() => {
@@ -1060,9 +1345,9 @@ export function StatusGaugeRoot({ ctx }) {
     if (row) observer.observe(row)
     measure()
     return () => observer.disconnect()
-  }, [rootNode])
+  }, [rootNode, activeProviderId])
 
-  if (!enabledIds.length) return null
+  if (!shouldQuery) return null
   if (query.error && isBackendUnavailableError(query.error)) {
     return h('span', { role: 'status', children: tools.t('statusBar.backendUnavailable') })
   }
@@ -1072,36 +1357,35 @@ export function StatusGaugeRoot({ ctx }) {
   if (query.error && !query.data) {
     return h('span', { role: 'alert', children: tools.t('error.refreshBody') })
   }
-  const providers = new Map(displayProviders.map(item => [item.id, item]))
-  const chips = enabledIds.flatMap(providerId => {
-    const provider = providers.get(providerId)
-    if (!provider) return []
-    return [h(ProviderGauge, { ctx, provider, query, profile, connection, tools, transportError: Boolean(query.error) }, providerId)]
-  })
-  return chips.length ? h('div', { className: 'pl-status-gauges', 'data-gauge-count': chips.length,
+  if (!activeProviderId) return null
+  const provider = displayProviders.find(item => item.id === activeProviderId)
+  if (!provider) return null
+  return h('div', { className: 'pl-status-gauges', 'data-gauge-count': 1,
     'data-crowded': crowded ? '' : undefined, ref: setRootNode, children: [
     h('style', { children: STATUS_CSS }),
     h('button', { type: 'button', className: 'pl-status-compact',
       'aria-label': tools.t('command.open'), onClick: () => host.navigate(PATH),
-      children: `${tools.t('nav.usage')} · ${enabledIds.length}` }),
-    h('div', { className: 'pl-status-chips', children: chips })
-  ] }) : null
+      children: tools.t('nav.usage') }),
+    h('div', { className: 'pl-status-chips', children: [
+      h(ProviderGauge, { ctx, provider, query, profile, connection, tools, transportError: Boolean(query.error) }, provider.id)
+    ] })
+  ] })
 }
 
 function StatusGaugeSettings({ connection, profile, tools }) {
-  const preferences = useValue(statusGaugePreferencesAtom)
-  const scoped = gaugePreferencesForScope(preferences, connection, profile)
+  const preferences = useValue(statusBarPreferenceAtom)
+  const enabled = statusBarEnabledForScope(preferences, connection, profile)
+  const label = tools.t('statusBar.activeChatLabel')
   return jsxs('section', { className: 'pl-gauge-settings', 'aria-labelledby': 'pl-statusbar-title', children: [
     h('h2', { id: 'pl-statusbar-title', children: tools.t('statusBar.title') }),
     h('p', { className: 'pl-description', children: tools.t('statusBar.description') }),
-    h('div', { className: 'pl-gauge-grid', children: GAUGE_PROVIDER_IDS.map(providerId => {
-      const label = tools.t(`statusBar.provider.${providerId}`)
-      return jsxs('label', { className: 'pl-gauge-option', children: [
+    h('div', { className: 'pl-gauge-grid', children: [
+      jsxs('label', { className: 'pl-gauge-option', children: [
         h('span', { children: label }),
-        h(Switch, { checked: scoped[providerId], 'aria-label': label, onCheckedChange: checked => setGaugePreference(connection, profile, providerId, checked) })
-      ] }, providerId)
-    }) }),
-    h('p', { className: 'pl-gauge-note', children: tools.t('statusBar.defaultOff') })
+        h(Switch, { checked: enabled, 'aria-label': label, onCheckedChange: checked => setStatusBarPreference(connection, profile, checked) })
+      ] })
+    ] }),
+    h('p', { className: 'pl-gauge-note', children: tools.t('statusBar.note') })
   ] })
 }
 
@@ -1119,7 +1403,11 @@ export function QuotaPage({ ctx }) {
   const [preferred, setPreferred] = useState('')
   const query = useQuery(quotaQueryOptions(ctx, connection, profile))
   const providers = useQuotaProviders(query)
-  const selected = providers.some(p => p.id === preferred) ? preferred : providers[0]?.id || ''
+  const chatSelection = useValue(activeChatProviderAtom)
+  const chatProviderId = normalizeSessionProvider(chatSelection?.provider, providers, chatSelection?.baseUrl)
+  const selected = providers.some(p => p.id === preferred)
+    ? preferred
+    : (chatProviderId && providers.some(p => p.id === chatProviderId) ? chatProviderId : providers[0]?.id || '')
   const count = providers.reduce((n, p) => n + p.windows.length, 0)
   const refreshSeconds = query.data?.refresh_seconds || 60
   const refreshMinutes = Math.max(1, Math.round(refreshSeconds / 60))
@@ -1152,12 +1440,13 @@ export default {
       if (preferencesRegistration === registration) preferencesRegistration = null
       registration.storage = null
     })
-    statusGaugePreferencesAtom.set(parseGaugePreferences(ctx.storage?.get(PREFS_STORAGE_KEY, null)))
+    statusBarPreferenceAtom.set(parseStatusBarPreference(ctx.storage?.get(PREFS_STORAGE_KEY, null)))
+    activeChatProviderAtom.set(null)
     ctx.i18n.register(LOCALES)
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => h(QuotaPage, { ctx }) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, order: 75, data: { path: PATH, label: ctx.i18n.t('nav.usage'), codicon: 'graph' } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'provider-limits.open', label: ctx.i18n.t('command.open'), keywords: ['quota', 'codex', 'spark', 'claude', 'deepseek', 'glm', 'zai'], run: () => host.navigate(PATH) } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'provider-limits.open', label: ctx.i18n.t('command.open'), keywords: ['quota', 'codex', 'spark', 'claude', 'gemini', 'google', 'ultra', 'deepseek', 'glm', 'zai'], run: () => host.navigate(PATH) } },
       { id: 'status-gauges', area: STATUSBAR_AREAS.right, order: 90, render: () => h(StatusGaugeRoot, { ctx }) }
     ])
   }

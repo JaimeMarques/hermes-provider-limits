@@ -9,23 +9,26 @@ A unified [Hermes Desktop](https://hermes-agent.nousresearch.com/docs/user-guide
 - Only providers configured and enabled in the selected Hermes profile.
 - **OpenAI Codex:** every window returned by `wham/usage`, including additional model limits such as Spark, code-review limits, credits, and resets.
 - **Claude:** every OAuth subscription window, model-specific windows, and extra-usage allowance when enabled.
+- **Google AI Ultra:** local Hermes session/model/token history from `state.db` and an explicit "no live quota API" state (Google's per-user-quota Interactions scope does not expose a read-only quota endpoint; no quota is estimated).
 - **GLM / Z.ai:** all token and tool/MCP windows returned by the Coding Plan quota API.
 - **deepseekv4pro.com:** account quota when the dashboard endpoint accepts the available credential. Its current dashboard uses a separate website session, so a normal inference API key may only produce an explicit “unavailable” state.
 - **Hermes history:** per-session, per-model, and per-task calls, tokens, cache, reasoning, and recorded USD cost from the selected profile’s local `state.db`.
 
 Unknown values stay unknown. The plugin does not turn percentages into invented token ceilings, combine incompatible windows, or infer credits from tokens.
 
-## Optional status-bar gauges
+## Active-chat status-bar gauge
 
-On the Usage page, enable **Claude**, **GPT**, or **GLM / Z.ai** independently.
-Every gauge defaults **off**, including new connection/profile scopes. Choices
-persist per connection and profile; simultaneous windows do not live-sync them.
-The Usage page remains available regardless of these switches.
+The Desktop status bar displays one compact bar styled like Hermes's built-in
+context gauge for the provider selected in the **current chat**, updating
+automatically when you switch chats or change model/provider in the composer.
+You can toggle **Active chat provider** on or off per connection and profile
+from the Usage page; the Usage page remains available either way.
 
 One status root and the Usage page share the same schema-v3 quota request and
-React Query cache. With the page closed and every gauge off, no quota query runs.
-An open page or any enabled gauge fetches the configured providers together;
-hiding one chip is not a provider-disable or account-change operation.
+React Query cache. When the status bar is turned off or the current chat uses
+an unsupported provider, no quota query runs while the Usage page is closed.
+When the current chat uses Google AI Ultra (no live quota API), the bar shows
+`Gemini Ultra · No quota API` and links to the Usage page for local history.
 
 Compact chips show only the unambiguous overall weekly window. Clicking opens a
 native popover with used quota, pace when meaningful, reset time, freshness,

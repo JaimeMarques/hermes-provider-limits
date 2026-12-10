@@ -221,18 +221,18 @@ test('page transport failures honor the same stale ceiling and hard provider sta
   }
 })
 
-test('renders three default-off accessible status gauge switches and updates shared preferences', async () => {
+test('renders one default-on active-chat status bar switch and updates shared preferences', async () => {
   const { mod, state } = await loadPlugin()
   const page = state.contributions.find(item => item.area === 'routes').render()
   const switches = findNodes(page, node => node.type === 'sdk-switch')
 
-  assert.equal(switches.length, 3)
-  assert.deepEqual(switches.map(node => node.props.checked), [false, false, false])
-  assert.deepEqual(switches.map(node => node.props['aria-label']), ['Claude', 'GPT', 'GLM / Z.ai'])
+  assert.equal(switches.length, 1)
+  assert.deepEqual(switches.map(node => node.props.checked), [true])
+  assert.deepEqual(switches.map(node => node.props['aria-label']), ['Active chat provider'])
 
-  switches[0].props.onCheckedChange(true)
-  assert.equal(mod.gaugePreferencesForScope(mod.statusGaugePreferencesAtom.get(), 'connection-a', 'angel').anthropic, true)
-  assert.equal(state.stored.get('statusGaugePreferences.v1').version, 1)
+  switches[0].props.onCheckedChange(false)
+  assert.equal(mod.statusBarEnabledForScope(mod.statusBarPreferenceAtom.get(), 'connection-a', 'angel'), false)
+  assert.equal(state.stored.get('statusBarPreference.v2').version, 2)
 })
 
 test('adapts staggered legacy backend payloads to English during hot reload', async () => {
@@ -298,6 +298,7 @@ test('allowlists every known schema-v1 Portuguese error and rejects unknown copy
     ['O dashboard DeepSeek não devolveu a lista de planos esperada.', 'response.unexpectedShape'],
     ['A quota requer sessão iniciada no site deepseekv4pro.com; a API key do Hermes não dá acesso a estes dados. Consulte «Abrir no fornecedor». Nenhuma quota foi estimada.', 'provider.siteSessionRequired'],
     ['O fornecedor não devolveu limites ou saldos para esta conta.', 'provider.noLimits'],
+    ['A Google AI Ultra não disponibiliza uma API de consulta de quota. O histórico local do Hermes continua disponível abaixo; nenhuma quota foi estimada.', 'provider.noQuotaApi'],
     ['Não foi possível obter a utilização com as credenciais deste perfil. Verifique o fornecedor no Hermes.', 'provider.fetchFailed'],
     ['Não foi possível ler o registo local do Hermes. Tente novamente.', 'history.readFailed'],
     ['Fornecedor não ativo neste perfil.', 'history.providerInactive']
@@ -826,4 +827,35 @@ test('Usage page shows the Claude reset link fact as "Resets: see claude.ai" ope
   assert.equal(links[0].props.variant, 'link')
   links[0].props.onClick()
   assert.deepEqual(opened, ['https://claude.ai/settings/usage'])
+})
+
+test('Usage page renders Google AI Ultra with calm no-quota-API notice and local Hermes history', async () => {
+  const opened = []
+  const data = {
+    schema_version: 3, problem: null, error: null, refresh_seconds: 60,
+    providers: [{
+      id: 'google-ai-ultra', name: 'Google AI Ultra', status: 'unavailable',
+      url: 'https://ai.dev/ultra', fetched_at: null, error: null,
+      problem: { code: 'provider.noQuotaApi', params: {}, retryable: false },
+      windows: [], facts: []
+    }]
+  }
+  const googleHistory = { ...structuredClone(historyData), provider: 'google-ai-ultra' }
+  const { state } = await loadPlugin({
+    quotaData: data,
+    historyData: googleHistory,
+    os: { openExternal: url => { opened.push(url); return Promise.resolve(true) } }
+  })
+  const page = state.contributions.find(item => item.area === 'routes').render()
+  const text = flattenText(page).join(' ')
+  assert.match(text, /Google AI Ultra/)
+  assert.match(text, /Google AI Ultra plan/)
+  assert.match(text, /Google AI Ultra does not expose a live quota API/)
+  assert.match(text, /Hermes usage/)
+  assert.equal(findNodes(page, node => node.props?.name === 'info').length >= 1, true)
+  const openLink = findNodes(page, node => typeof node.props?.onClick === 'function' &&
+    flattenText(node.props.children).join(' ') === 'Open provider')
+  assert.equal(openLink.length, 1)
+  openLink[0].props.onClick()
+  assert.deepEqual(opened, ['https://ai.dev/ultra'])
 })
