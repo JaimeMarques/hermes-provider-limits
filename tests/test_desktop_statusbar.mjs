@@ -8,7 +8,13 @@ const PROFILE_ID = 'b'.repeat(64)
 const provider = (id, name) => ({ id, name, status: 'ok', windows: [], facts: [] })
 const quota = {
   schema_version: 3, profile: 'angel', profile_identity: { name: 'angel', id: PROFILE_ID },
-  providers: [provider('zai', 'GLM / Z.ai'), provider('openai-codex', 'Codex'), provider('anthropic', 'Claude')]
+  providers: [
+    provider('zai', 'GLM / Z.ai'),
+    provider('openai-codex', 'Codex'),
+    provider('anthropic', 'Claude'),
+    { ...provider('google-ai-ultra', 'Google AI Ultra'), status: 'unavailable',
+      problem: { code: 'provider.noQuotaApi', params: {}, retryable: false } }
+  ]
 }
 
 function translate(bundles, locale, key, ...args) {
@@ -17,8 +23,8 @@ function translate(bundles, locale, key, ...args) {
   return typeof value === 'function' ? value(...args) : typeof value === 'string' ? value : key
 }
 
-async function loadPlugin(enabled = {}, queryResult = { data: quota, error: null, isPending: false, isFetching: false, refetch() {} }, options = {}) {
-  const { locale = 'en', localize = false, systemTimeZone = null } = options
+async function loadPlugin(statusBarEnabled = true, queryResult = { data: quota, error: null, isPending: false, isFetching: false, refetch() {} }, options = {}) {
+  const { locale = 'en', localize = false, systemTimeZone = null, activeProvider = 'anthropic', baseUrl = null, navigated = [] } = options
   const source = await fs.readFile(new URL('desktop/plugin.js', ROOT), 'utf8')
   const state = { contributions: [], queries: [], restCalls: 0, bundles: null, dateTimeOptions: [], storageWrites: [] }
   const DateTimeFormat = systemTimeZone ? class extends Intl.DateTimeFormat {
@@ -42,13 +48,13 @@ async function loadPlugin(enabled = {}, queryResult = { data: quota, error: null
     }
     return { type, props, key }
   }
-  const host = { state: { profile: {}, connectionId: {} }, navigate() {} }
+  const host = { state: { profile: {}, connectionId: {} }, navigate(path) { navigated.push(path) } }
   const components = Object.fromEntries(['Button', 'Switch', 'Input', 'Codicon', 'Select', 'SelectContent', 'SelectItem', 'SelectTrigger', 'SelectValue', 'Tabs', 'TabsList', 'TabsTrigger', 'Popover', 'PopoverTrigger', 'PopoverContent'].map(name => [name, sdkComponent(name)]))
   const sdk = {
     ...components, atom, host,
     useValue: store => typeof store.get === 'function' ? store.get() : store === host.state.profile ? 'angel' : 'local',
     useQuery: options => { state.queries.push(options); return queryResult },
-    useQueryClient: () => ({ invalidateQueries() {} }),
+    useQueryClient: () => ({ invalidateQueries() {}, getQueryData() { return null }, getQueryCache() { return { subscribe: () => () => {} } } }),
     usePluginI18n: () => (key, ...args) => localize ? translate(state.bundles, locale, key, ...args) : key,
     useI18n: () => ({ locale }),
     ROUTES_AREA: 'routes', SIDEBAR_NAV_AREA: 'sidebar', PALETTE_AREA: 'palette', STATUSBAR_AREAS: { right: 'status-right' }
@@ -65,10 +71,15 @@ async function loadPlugin(enabled = {}, queryResult = { data: quota, error: null
     onDispose: fn => disposers.push(fn),
     i18n: { register(value) { state.bundles = value }, t: key => key },
     registerMany(items) { state.contributions.push(...items) },
-    storage: { get: () => ({ version: 1, scopes: { [scope]: enabled } }), set(...args) { state.storageWrites.push(args) } },
+    storage: { get: () => ({ version: 2, scopes: { [scope]: { enabled: statusBarEnabled } } }), set(...args) { state.storageWrites.push(args) } },
     rest: async () => { state.restCalls += 1; return quota }
   }
   module.namespace.default.register(ctx)
+  if (activeProvider !== undefined) {
+    module.namespace.activeChatProviderAtom.set(
+      activeProvider === null ? null : { provider: activeProvider, baseUrl }
+    )
+  }
   return { mod: module.namespace, state, ctx, dispose: () => disposers.forEach(fn => fn()) }
 }
 
@@ -100,13 +111,13 @@ test('registers exactly one right status-bar contribution', async () => {
 
 test('host context disposal releases the module storage reference', async () => {
   const { mod, state, dispose } = await loadPlugin()
-  mod.setGaugePreference('local', 'angel', 'anthropic', true)
+  mod.setStatusBarPreference('local', 'angel', false)
   assert.equal(state.storageWrites.length, 1)
 
   // The supported runtime calls only ctx.onDispose registrations, not a
   // default-export dispose method (Hermes 0.21.3 runtime-loader.ts).
   dispose()
-  mod.setGaugePreference('local', 'angel', 'anthropic', false)
+  mod.setStatusBarPreference('local', 'angel', true)
   assert.equal(state.storageWrites.length, 1)
 })
 
@@ -116,15 +127,15 @@ test('late disposal of an old registration cannot detach the replacement using t
   // Re-enabling can reuse both the ESM module and the host storage adapter.
   mod.default.register({ ...ctx, onDispose: fn => nextDisposers.push(fn) })
   disposeOld()
-  mod.setGaugePreference('local', 'angel', 'anthropic', true)
+  mod.setStatusBarPreference('local', 'angel', false)
   assert.equal(state.storageWrites.length, 1, 'new registration still owns storage')
   nextDisposers.forEach(fn => fn())
-  mod.setGaugePreference('local', 'angel', 'anthropic', false)
+  mod.setStatusBarPreference('local', 'angel', true)
   assert.equal(state.storageWrites.length, 1, 'replacement also cleans up through its host context')
 })
 
-test('default-off status root renders null with one disabled shared query', async () => {
-  const { state } = await loadPlugin()
+test('disabled status bar renders null with one disabled shared query', async () => {
+  const { state } = await loadPlugin(false)
   const status = state.contributions.find(item => item.area === 'status-right')
   assert.equal(status.render(), null)
   assert.equal(state.queries.length, 1)
@@ -133,22 +144,37 @@ test('default-off status root renders null with one disabled shared query', asyn
   assert.equal(state.restCalls, 0)
 })
 
-test('one or three enabled providers still use one quota query and stable chip order', async () => {
-  for (const enabled of [
-    { anthropic: true },
-    { anthropic: true, 'openai-codex': true, zai: true }
+test('unsupported or unresolved chat provider renders null with zero quota queries', async () => {
+  for (const activeProvider of [null, 'openrouter', 'ollama', 'gemini', 'google']) {
+    const { state } = await loadPlugin(true, undefined, { activeProvider })
+    const status = state.contributions.find(item => item.area === 'status-right')
+    assert.equal(status.render(), null)
+    assert.equal(state.queries.length, 1)
+    assert.equal(state.queries[0].enabled, false)
+    assert.equal(state.restCalls, 0)
+  }
+})
+
+test('status bar renders ONLY the active chat provider chip, never all configured providers', async () => {
+  for (const [activeProvider, expectedChip] of [
+    ['anthropic', 'anthropic'],
+    ['claude', 'anthropic'],
+    ['openai-codex', 'openai-codex'],
+    ['zai', 'zai'],
+    ['glm', 'zai'],
+    ['google-ai-ultra', 'google-ai-ultra']
   ]) {
-    const { state } = await loadPlugin(enabled)
+    const { state } = await loadPlugin(true, undefined, { activeProvider })
     const root = state.contributions.find(item => item.area === 'status-right').render()
     assert.equal(state.queries.length, 1)
     assert.equal(state.queries[0].enabled, true)
     const chips = walk(root).filter(node => node.props?.['data-provider-chip'])
-    assert.deepEqual(chips.map(node => node.props['data-provider-chip']), Object.keys(enabled).filter(id => enabled[id]))
+    assert.deepEqual(chips.map(node => node.props['data-provider-chip']), [expectedChip])
   }
 })
 
 test('status root carries its gauge and popover styles when the route is unmounted', async () => {
-  const { state } = await loadPlugin({ anthropic: true })
+  const { state } = await loadPlugin(true)
   const root = state.contributions.find(item => item.area === 'status-right').render()
   const styles = walk(root).filter(node => node.type === 'style')
 
@@ -222,29 +248,32 @@ test('provider chips are semantic buttons inside native popovers with a native t
       : [{ id: 'weekly', unit_code: 'token', period_seconds: 604800, used_percent: 40, reset_at: reset }]
   }))
   const result = { data: { ...quota, providers }, error: null, isPending: false, isFetching: false, refetch() {} }
-  const { state } = await loadPlugin({ anthropic: true, 'openai-codex': true, zai: true }, result, { localize: true })
-  const root = state.contributions.find(item => item.area === 'status-right').render()
-  const nodes = walk(root)
-  assert.equal(nodes.filter(node => node.type === 'Popover').length, 3)
-  const triggers = nodes.filter(node => node.type === 'PopoverTrigger')
-  assert.equal(triggers.length, 3)
-  assert.ok(triggers.every(trigger => trigger.props.asChild === true))
-  const buttons = nodes.filter(node => node.type === 'button' && node.props['data-provider-chip'])
-  assert.deepEqual(buttons.map(node => node.props['data-provider-chip']), ['anthropic', 'openai-codex', 'zai'])
-  assert.ok(buttons.every(button => button.props.type === 'button'))
-  // The one-line chip moves its window label into the native title.
-  assert.deepEqual(buttons.map(button => button.props.title), [
-    'Claude usage · Weekly window: 20% used, 43% pace allowance',
-    'GPT usage · Weekly window: 30% used, 43% pace allowance',
-    'GLM / Z.ai usage · Weekly window: 40% used, 43% pace allowance'
-  ])
-  assert.ok(buttons.every(button => !text(button).includes('7d')))
-  assert.ok(buttons.every(button => /chrome-action-hover/.test(button.props.className)))
-  assert.equal(nodes.filter(node => node.type === 'Tip').length, 0)
-  const contents = nodes.filter(node => node.type === 'PopoverContent')
-  assert.equal(contents.length, 3)
-  assert.ok(contents.every(content => content.props.side === 'top' && content.props.align === 'end'))
-  assert.match(text(contents[0]), /Fable/)
+  for (const [id, expectedTitle, extraMatch] of [
+    ['anthropic', 'Claude usage · Weekly window: 20% used, 43% pace allowance', /Fable/],
+    ['openai-codex', 'GPT usage · Weekly window: 30% used, 43% pace allowance', null],
+    ['zai', 'GLM / Z.ai usage · Weekly window: 40% used, 43% pace allowance', null]
+  ]) {
+    const { state } = await loadPlugin(true, result, { localize: true, activeProvider: id })
+    const root = state.contributions.find(item => item.area === 'status-right').render()
+    const nodes = walk(root)
+    assert.equal(nodes.filter(node => node.type === 'Popover').length, 1)
+    const triggers = nodes.filter(node => node.type === 'PopoverTrigger')
+    assert.equal(triggers.length, 1)
+    assert.equal(triggers[0].props.asChild, true)
+    const buttons = nodes.filter(node => node.type === 'button' && node.props['data-provider-chip'])
+    assert.deepEqual(buttons.map(node => node.props['data-provider-chip']), [id])
+    assert.equal(buttons[0].props.type, 'button')
+    // The one-line chip moves its window label into the native title.
+    assert.equal(buttons[0].props.title, expectedTitle)
+    assert.ok(!text(buttons[0]).includes('7d'))
+    assert.match(buttons[0].props.className, /chrome-action-hover/)
+    assert.equal(nodes.filter(node => node.type === 'Tip').length, 0)
+    const contents = nodes.filter(node => node.type === 'PopoverContent')
+    assert.equal(contents.length, 1)
+    assert.equal(contents[0].props.side, 'top')
+    assert.equal(contents[0].props.align, 'end')
+    if (extraMatch) assert.match(text(contents[0]), extraMatch)
+  }
 })
 
 test('Claude and GPT show one read-only reset fact below quotas; Z.ai never does', async () => {
@@ -255,23 +284,46 @@ test('Claude and GPT show one read-only reset fact below quotas; Z.ai never does
       facts: count === undefined ? [] : [{ value: count,
         display: { label: { kind: 'message', code: 'fact.availableResets' } } }]
     }))
-    const { state } = await loadPlugin({ anthropic: true, 'openai-codex': true, zai: true }, {
-      data: { ...quota, providers }, error: null, isPending: false, isFetching: false, refetch() {}
-    }, { localize: true })
-    const root = state.contributions.find(item => item.area === 'status-right').render()
-    const contents = walk(root).filter(node => node.type === 'PopoverContent')
-    for (const content of contents.slice(0, 2)) {
+    for (const id of ['anthropic', 'openai-codex']) {
+      const { state } = await loadPlugin(true, {
+        data: { ...quota, providers }, error: null, isPending: false, isFetching: false, refetch() {}
+      }, { localize: true, activeProvider: id })
+      const root = state.contributions.find(item => item.area === 'status-right').render()
+      const content = walk(root).find(node => node.type === 'PopoverContent')
       const rows = walk(content).filter(node => node.type === 'dl')
       assert.equal(rows.length, 1)
       assert.equal(text(rows[0]), `Available resets ${[2, 0].includes(count) ? count : 'Not reported'}`)
       assert.ok(text(content).indexOf('Available resets') > text(content).indexOf('Weekly window'))
       assert.ok(text(content).indexOf('Available resets') < text(content).indexOf('Fresh'))
       assert.equal(walk(rows[0]).filter(node => ['button', 'Button'].includes(node.type)).length, 0)
+      assert.equal(state.queries.length, 1)
+      assert.equal(state.restCalls, 0)
     }
-    assert.doesNotMatch(text(contents[2]), /Available resets/)
-    assert.equal(state.queries.length, 1)
-    assert.equal(state.restCalls, 0)
+    const { state: zaiState } = await loadPlugin(true, {
+      data: { ...quota, providers }, error: null, isPending: false, isFetching: false, refetch() {}
+    }, { localize: true, activeProvider: 'zai' })
+    const zaiContent = walk(zaiState.contributions.find(item => item.area === 'status-right').render()).find(node => node.type === 'PopoverContent')
+    assert.doesNotMatch(text(zaiContent), /Available resets/)
   }
+})
+
+test('Google AI Ultra footer chip shows No quota API and opens Usage page from popover', async () => {
+  const navigated = []
+  const { state } = await loadPlugin(true, undefined, {
+    localize: true, activeProvider: 'google-ai-ultra', navigated
+  })
+  const root = state.contributions.find(item => item.area === 'status-right').render()
+  const button = walk(root).find(node => node.props?.['data-provider-chip'] === 'google-ai-ultra')
+  assert.ok(button)
+  assert.equal(text(button), 'Gemini Ultra No quota API')
+  assert.equal(button.props.title, 'Gemini Ultra usage · No quota API')
+  const content = walk(root).find(node => node.type === 'PopoverContent')
+  assert.match(text(content), /Google AI Ultra does not expose a live quota API/)
+  assert.equal(walk(content).filter(node => node.props?.className === 'pl-pace-legend').length, 0)
+  const openBtn = walk(content).find(node => node.type === 'Button' && text(node) === 'Open usage page')
+  assert.ok(openBtn)
+  openBtn.props.onClick()
+  assert.deepEqual(navigated, ['/provider-limits'])
 })
 
 test('status chip colors usage by pace severity and keeps allowance dim', async () => {
@@ -284,7 +336,7 @@ test('status chip colors usage by pace severity and keeps allowance dim', async 
     }]
   }
   const result = { data: coloredQuota, error: null, isPending: false, isFetching: false, refetch() {} }
-  const { state } = await loadPlugin({ anthropic: true }, result)
+  const { state } = await loadPlugin(true, result)
   const root = state.contributions.find(item => item.area === 'status-right').render()
   const nodes = walk(root)
   const value = nodes.find(node => node.props?.className === 'tabular-nums pl-status-chip-value')
@@ -302,7 +354,7 @@ test('status chip colors usage by pace severity and keeps allowance dim', async 
 
 test('backend 404 renders the scoped unavailable state instead of provider data', async () => {
   const result = { data: undefined, error: new Error('404 not found'), isPending: false, isFetching: false, refetch() {} }
-  const { state } = await loadPlugin({ anthropic: true }, result)
+  const { state } = await loadPlugin(true, result)
   const root = state.contributions.find(item => item.area === 'status-right').render()
   assert.match(text(root), /statusBar\.backendUnavailable/)
   assert.equal(walk(root).filter(node => node.props?.['data-provider-chip']).length, 0)
@@ -311,7 +363,7 @@ test('backend 404 renders the scoped unavailable state instead of provider data'
 test('backend discovery problem remains visible when no provider rows were returned', async () => {
   const result = { data: { ...quota, providers: [], problem: { code: 'credentials.unreadable' } },
     error: null, isPending: false, isFetching: false, refetch() {} }
-  const { state } = await loadPlugin({ anthropic: true }, result, { localize: true })
+  const { state } = await loadPlugin(true, result, { localize: true })
   const root = state.contributions.find(item => item.area === 'status-right').render()
   assert.match(text(root), /credentials could not be read/)
   assert.equal(walk(root).filter(node => node.props?.['data-provider-chip']).length, 0)
@@ -320,7 +372,7 @@ test('backend discovery problem remains visible when no provider rows were retur
 test('initial non-404 quota transport failure is visible and remains retryable', async () => {
   const error = new Error('connection refused')
   const result = { data: undefined, error, isPending: false, isFetching: false, refetch() {} }
-  const { state } = await loadPlugin({ anthropic: true }, result)
+  const { state } = await loadPlugin(true, result)
   const root = state.contributions.find(item => item.area === 'status-right').render()
   const options = state.queries[0]
 
@@ -346,7 +398,7 @@ test('cached quota data is marked stale when its background refetch fails', asyn
     }]
   }
   const result = { data: cached, error: new Error('connection refused'), isPending: false, isFetching: false, refetch() {} }
-  const { state } = await loadPlugin({ anthropic: true }, result)
+  const { state } = await loadPlugin(true, result)
   const root = state.contributions.find(item => item.area === 'status-right').render()
   const rendered = text(root)
 
@@ -374,7 +426,7 @@ test('transport failures cannot display quota older than the 900-second ceiling'
     windows: [{ id: 'seven_day', period_seconds: 604800, used_percent: 27,
       reset_at: new Date(Date.now() + 86400000).toISOString() }]
   }
-  const { state } = await loadPlugin({ anthropic: true }, {
+  const { state } = await loadPlugin(true, {
     data: { ...quota, providers: [cached] }, error: new Error('connection refused'),
     isPending: false, isFetching: false, refetch() {}
   }, { localize: true })
@@ -399,7 +451,7 @@ test('transport failure preserves an unavailable provider hard-auth state and pr
     isFetching: false,
     refetch() {}
   }
-  const { state } = await loadPlugin({ anthropic: true }, result, { localize: true })
+  const { state } = await loadPlugin(true, result, { localize: true })
   const root = state.contributions.find(item => item.area === 'status-right').render()
   const rendered = text(root)
 
@@ -426,7 +478,7 @@ test('Arabic status gauges localize percentages and use the system time zone', a
     }]
   }
   const result = { data: localizedQuota, error: null, isPending: false, isFetching: false, refetch() {} }
-  const { state } = await loadPlugin({ anthropic: true }, result, {
+  const { state } = await loadPlugin(true, result, {
     locale: 'ar', localize: true, systemTimeZone: 'UTC'
   })
   const root = state.contributions.find(item => item.area === 'status-right').render()
@@ -456,7 +508,7 @@ const RESET_LINK_FACT = {
 async function claudePopover(fact, { os } = {}) {
   const providers = [{ ...provider('anthropic', 'Claude'),
     windows: [{ id: 'seven_day', group: 'Claude', period_seconds: 604800, used_percent: 22 }], facts: [fact] }]
-  const { state, ctx } = await loadPlugin({ anthropic: true }, {
+  const { state, ctx } = await loadPlugin(true, {
     data: { ...quota, providers }, error: null, isPending: false, isFetching: false, refetch() {}
   }, { localize: true })
   if (os) ctx.os = os
@@ -492,4 +544,86 @@ test('reset link without a host openExternal stays plain text; a foreign URL is 
   assert.equal(text(row), 'Available resets Not reported')
   assert.equal(walk(row).filter(node => ['button', 'Button'].includes(node.type)).length, 0)
   assert.deepEqual(opened, [])
+})
+
+test('watchActiveChatProvider follows focus switches, model changes, draft cache picks, and gateway events with sequence fencing', async () => {
+  const { mod } = await loadPlugin()
+  const makeAtom = initial => {
+    let value = initial
+    const listeners = new Set()
+    return {
+      get: () => value,
+      set: next => { value = next; for (const fn of listeners) fn(value) },
+      listen: fn => { listeners.add(fn); return () => listeners.delete(fn) }
+    }
+  }
+  const focusAtom = makeAtom('sess-a')
+  const modelAtom = makeAtom('claude-opus-5-5')
+  const pending = new Map()
+  const hostApi = {
+    state: { focusedSessionId: focusAtom, model: modelAtom },
+    request: (method, params) => {
+      assert.equal(method, 'model.options')
+      return new Promise(resolve => { pending.set(params.session_id || 'draft', resolve) })
+    }
+  }
+  const eventListeners = new Map()
+  const ctx = {
+    onEvent: (type, fn) => {
+      if (!eventListeners.has(type)) eventListeners.set(type, new Set())
+      eventListeners.get(type).add(fn)
+      return () => eventListeners.get(type).delete(fn)
+    }
+  }
+  const emit = event => { for (const fn of eventListeners.get(event.type) || []) fn(event) }
+  const cacheData = new Map()
+  const cacheListeners = new Set()
+  const queryClient = {
+    getQueryData: key => cacheData.get(JSON.stringify(key)),
+    getQueryCache: () => ({ subscribe: fn => { cacheListeners.add(fn); return () => cacheListeners.delete(fn) } })
+  }
+  const setCache = (key, data) => {
+    cacheData.set(JSON.stringify(key), data)
+    for (const fn of cacheListeners) fn({ query: { queryKey: key } })
+  }
+
+  const seen = []
+  const stop = mod.watchActiveChatProvider({
+    hostApi, ctx, queryClient, profile: 'angel', connection: 'local',
+    onChange: next => seen.push(next?.provider ?? null)
+  })
+
+  // Switch to sess-b before sess-a's RPC resolves: late sess-a reply must be fenced out.
+  focusAtom.set('sess-b')
+  pending.get('sess-b')({ provider: 'openai-codex', model: 'gpt-6.2-sol' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  pending.get('sess-a')({ provider: 'anthropic', model: 'claude-opus-5-5' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(seen.at(-1), 'openai-codex')
+
+  // Gateway session.info for a different session or different profile is ignored.
+  emit({ type: 'session.info', session_id: 'sess-other', profile: 'angel', payload: { provider: 'zai' } })
+  emit({ type: 'session.info', session_id: 'sess-b', profile: 'other-profile', payload: { provider: 'zai' } })
+  assert.equal(seen.at(-1), 'openai-codex')
+
+  // Gateway session.updated model switch on the focused session updates immediately.
+  emit({ type: 'session.updated', session_id: 'sess-b', profile: 'angel', payload: { operation: 'model', provider: 'google-ai-ultra' } })
+  assert.equal(seen.at(-1), 'google-ai-ultra')
+
+  // Draft chat pick written into Desktop's model-options cache wins over profile default.
+  focusAtom.set(null)
+  setCache(['model-options', 'angel', 'global', 'owner', 'local'], { provider: 'anthropic', model: 'claude-sonnet-5-5' })
+  modelAtom.set('claude-sonnet-5-5')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(seen.at(-1), 'anthropic')
+
+  // Normalizer handles aliases, custom routes, and refuses plain gemini API keys.
+  assert.equal(mod.normalizeSessionProvider('google-ai-ultra'), 'google-ai-ultra')
+  assert.equal(mod.normalizeSessionProvider('gemini'), null)
+  assert.equal(mod.normalizeSessionProvider('custom:ds-pro', [{ id: 'deepseekv4pro', route: 'ds-pro' }]), 'deepseekv4pro')
+  assert.equal(mod.normalizeSessionProvider('custom', [], 'https://api.deepseekv4pro.com/v1'), 'deepseekv4pro')
+
+  stop()
+  emit({ type: 'session.info', session_id: 'sess-b', profile: 'angel', payload: { provider: 'zai' } })
+  assert.equal(seen.at(-1), 'anthropic')
 })
