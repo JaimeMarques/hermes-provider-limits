@@ -8,10 +8,10 @@ const ALL_MODELS = '__provider_limits_all_models__'
 const PREFS_VERSION = 2
 const PREFS_STORAGE_KEY = 'statusBarPreference.v2'
 export const SUPPORTED_PROVIDER_IDS = Object.freeze([
-  'openai-codex', 'anthropic', 'google-ai-ultra', 'deepseekv4pro', 'zai'
+  'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai'
 ])
 const FOOTER_QUOTA_PROVIDER_IDS = Object.freeze([
-  'openai-codex', 'anthropic', 'deepseekv4pro', 'zai'
+  'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'deepseekv4pro', 'zai'
 ])
 export const DEFAULT_STATUS_BAR_ENABLED = true
 export const statusBarPreferenceAtom = atom({ version: PREFS_VERSION, scopes: {} })
@@ -59,6 +59,10 @@ const SESSION_PROVIDER_ALIASES = Object.freeze({
   anthropic: 'anthropic',
   claude: 'anthropic',
   'claude-code': 'anthropic',
+  'antigravity-subscription-directsdk': 'antigravity-subscription-directsdk',
+  antigravity: 'antigravity-subscription-directsdk',
+  agy: 'antigravity-subscription-directsdk',
+  'antigravity-directsdk': 'antigravity-subscription-directsdk',
   'google-ai-ultra': 'google-ai-ultra',
   google_ai_ultra: 'google-ai-ultra',
   zai: 'zai',
@@ -94,7 +98,11 @@ export function normalizeSessionProvider(raw, providers = [], baseUrl = null) {
   }
   if (typeof baseUrl === 'string' && baseUrl.trim()) {
     try {
-      const hostname = new URL(baseUrl.trim()).hostname.toLowerCase()
+      const parsed = new URL(baseUrl.trim())
+      const hostname = parsed.hostname.toLowerCase()
+      if (parsed.protocol === 'agy:' && hostname === 'local') {
+        return 'antigravity-subscription-directsdk'
+      }
       if (Object.hasOwn(SESSION_HOST_PROVIDERS, hostname)) return SESSION_HOST_PROVIDERS[hostname]
     } catch {
       /* ignore malformed URL */
@@ -120,7 +128,9 @@ function selectionFromModelOptions(options, currentModel = '') {
     return {
       provider: rawProvider,
       baseUrl: match?.base_url || options.base_url || null,
-      model: typeof options.model === 'string' ? options.model : ''
+      model: typeof options.model === 'string' && options.model.trim()
+        ? options.model.trim()
+        : (typeof currentModel === 'string' ? currentModel.trim() : '')
     }
   }
   const model = typeof currentModel === 'string' ? currentModel.trim() : ''
@@ -185,7 +195,9 @@ function subscribeAtom(target, listener) {
 }
 
 function selectionsEqual(a, b) {
-  return (a?.provider || null) === (b?.provider || null) && (a?.baseUrl || null) === (b?.baseUrl || null)
+  return (a?.provider || null) === (b?.provider || null) &&
+    (a?.baseUrl || null) === (b?.baseUrl || null) &&
+    (a?.model || null) === (b?.model || null)
 }
 
 export function watchActiveChatProvider({ hostApi, ctx, queryClient, profile, connection, onChange }) {
@@ -197,8 +209,9 @@ export function watchActiveChatProvider({ hostApi, ctx, queryClient, profile, co
 
   const publish = next => {
     if (!live) return
+    const model = typeof next?.model === 'string' && next.model.trim() ? next.model.trim() : null
     const normalized = next?.provider || next?.baseUrl
-      ? { provider: next.provider || null, baseUrl: next.baseUrl || null }
+      ? { provider: next.provider || null, baseUrl: next.baseUrl || null, model }
       : null
     if (last !== undefined && selectionsEqual(last, normalized)) return
     last = normalized
@@ -232,7 +245,7 @@ export function watchActiveChatProvider({ hostApi, ctx, queryClient, profile, co
         return
       }
       if (resolved) {
-        publish(resolved)
+        publish({ ...resolved, model: resolved.model || currentModel() || null })
       } else if (!freshCached) {
         publish(null)
       }
@@ -283,7 +296,11 @@ export function watchActiveChatProvider({ hostApi, ctx, queryClient, profile, co
       return
     }
     seq += 1
-    publish({ provider, baseUrl: typeof payload.base_url === 'string' ? payload.base_url : null })
+    publish({
+      provider,
+      baseUrl: typeof payload.base_url === 'string' ? payload.base_url : null,
+      model: typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : currentModel() || null
+    })
   }
   const offInfo = typeof onEvent === 'function' ? onEvent('session.info', handleGatewayEvent) : () => {}
   const offUpdated = typeof onEvent === 'function' ? onEvent('session.updated', handleGatewayEvent) : () => {}
@@ -315,10 +332,12 @@ export const LOCALES = {
       provider: {
         anthropic: 'Claude',
         'openai-codex': 'GPT',
+        'antigravity-subscription-directsdk': 'Gemini',
         'google-ai-ultra': 'Gemini Ultra',
         deepseekv4pro: 'DeepSeek',
         zai: 'GLM / Z.ai'
       },
+      antigravityThirdParty: 'Claude / GPT',
       usageTitle: provider => `${provider} usage`,
       weekly: 'Weekly window',
       weeklyShort: '7d',
@@ -346,7 +365,7 @@ export const LOCALES = {
       autoRefresh: (minuteText, _minutes) => `Automatic refresh · ${minuteText} min`,
       loading: 'Checking the active providers in this profile…',
       noProvidersTitle: 'No supported providers are active',
-      noProvidersBody: 'Enable Codex, Claude, Google AI Ultra, deepseekv4pro.com, or Z.ai in this profile’s model settings. The dashboard uses Hermes credentials and never asks for separate keys.',
+      noProvidersBody: 'Enable Codex, Claude, Gemini (Antigravity), Google AI Ultra, deepseekv4pro.com, or Z.ai in this profile’s model settings. The dashboard uses Hermes credentials and never asks for separate keys.',
       providersAria: 'Active providers',
       footer: (secondText, _seconds) => `Only providers configured and active in this profile are shown. Limits come from each provider API; a percentage cannot reveal a token ceiling. Different windows and models are never combined. Credentials remain in the backend. Refresh respects the ${secondText}-second cache.`
     },
@@ -362,6 +381,7 @@ export const LOCALES = {
       plan: plan => `Plan ${plan}`,
       openaiPlan: 'ChatGPT subscription',
       anthropicPlan: 'Claude subscription',
+      antigravityPlan: 'Antigravity subscription',
       googleUltraPlan: 'Google AI Ultra plan',
       staleNotice: 'The refresh failed. The values below are from the previous successful update.',
       source: source => `Source: ${source}`,
@@ -943,7 +963,7 @@ function Provider({ provider: p, ctx, tools }) {
   const statusKey = `quota.status.${p.status}`
   const statusValue = tools.t(statusKey)
   const status = statusValue === statusKey ? p.status : statusValue
-  const defaultPlan = { 'openai-codex': tools.t('quota.openaiPlan'), anthropic: tools.t('quota.anthropicPlan'), 'google-ai-ultra': tools.t('quota.googleUltraPlan'), deepseekv4pro: 'deepseekv4pro.com', zai: 'Coding Plan' }[p.id]
+  const defaultPlan = { 'openai-codex': tools.t('quota.openaiPlan'), anthropic: tools.t('quota.anthropicPlan'), 'antigravity-subscription-directsdk': tools.t('quota.antigravityPlan'), 'google-ai-ultra': tools.t('quota.googleUltraPlan'), deepseekv4pro: 'deepseekv4pro.com', zai: 'Coding Plan' }[p.id]
   const plan = providerPlanText(p, tools, defaultPlan)
   const facts = Array.isArray(p.facts) ? p.facts : []
   const listedFacts = facts.filter(fact => !resetLinkUrl(fact))
@@ -951,7 +971,7 @@ function Provider({ provider: p, ctx, tools }) {
   const alertIcon = p.problem?.code === 'provider.noQuotaApi' ? 'info' : 'warning'
   return jsxs('section', { className: 'pl-section', 'aria-labelledby': `pl-${p.id}`, children: [
     jsxs('div', { className: 'pl-section-head', children: [
-      jsxs('div', { className: 'pl-identity', children: [h('span', { className: 'pl-mark', 'aria-hidden': true, children: { 'openai-codex': '>_', anthropic: 'Cl', 'google-ai-ultra': 'G', deepseekv4pro: 'ds', zai: 'Z' }[p.id] }), jsxs('div', { children: [h('h2', { id: `pl-${p.id}`, children: p.name }), h('div', { className: 'pl-plan', children: plan })] })] }),
+      jsxs('div', { className: 'pl-identity', children: [h('span', { className: 'pl-mark', 'aria-hidden': true, children: { 'openai-codex': '>_', anthropic: 'Cl', 'antigravity-subscription-directsdk': 'Ag', 'google-ai-ultra': 'G', deepseekv4pro: 'ds', zai: 'Z' }[p.id] }), jsxs('div', { children: [h('h2', { id: `pl-${p.id}`, children: p.name }), h('div', { className: 'pl-plan', children: plan })] })] }),
       jsxs('div', { className: 'pl-status', children: [p.status === 'ok' && h('span', { className: 'pl-status-dot' }), status] })
     ] }),
     (p.problem || p.error) && jsxs('div', { className: 'pl-alert', role: 'status', children: [h(Codicon, { name: alertIcon }), jsxs('div', { children: [p.status === 'stale' && h('strong', { children: tools.t('quota.staleNotice') }), localizedError(p.problem, p.error, tools)] })] }),
@@ -1065,7 +1085,7 @@ const clampPercent = value => Math.max(0, Math.min(100, value))
 const roundPercent = value => Math.round(clampPercent(value))
 const statusPercent = (value, tools) => tools.percent.format(roundPercent(value) / 100)
 
-export function selectProviderWindows(provider) {
+export function selectProviderWindows(provider, activeModel = '') {
   const windows = Array.isArray(provider?.windows) ? provider.windows : []
   let relevant
   let weeklyMatches
@@ -1078,6 +1098,39 @@ export function selectProviderWindows(provider) {
   } else if (provider?.id === 'openai-codex') {
     relevant = windows.filter(item => item.group === 'Codex')
     weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
+  } else if (provider?.id === 'antigravity-subscription-directsdk') {
+    const model = typeof activeModel === 'string' ? activeModel.trim().toLowerCase() : ''
+    const isThirdPartyModel = /(?:^|\/)(?:claude|gpt)/i.test(model)
+    const isThirdPartyWindow = item =>
+      item.id === '3p-5h' || item.id === '3p-weekly' ||
+      (typeof item.group === 'string' && /claude|gpt/i.test(item.group))
+    const isGeminiPrimaryWindow = item =>
+      item.id === 'gemini-5h' || item.id === 'gemini-weekly' ||
+      (typeof item.group === 'string' && /^gemini models?$/i.test(item.group.trim()))
+    const isArgonModel = model.includes('argon')
+    const isArgonWindow = item =>
+      (typeof item.id === 'string' && item.id.toLowerCase().includes('argon')) ||
+      (typeof item.group === 'string' && item.group.toLowerCase().includes('argon'))
+    const timed = windows.filter(item =>
+      item.period_seconds === FIVE_HOURS || item.period_seconds === SEVEN_DAYS
+    )
+    const argonWeekly = isArgonModel
+      ? timed.filter(item => isArgonWindow(item) && item.period_seconds === SEVEN_DAYS)
+      : []
+    const thirdParty = timed.filter(isThirdPartyWindow)
+    const geminiPrimary = timed.filter(isGeminiPrimaryWindow)
+    if (isThirdPartyModel && thirdParty.length) {
+      relevant = thirdParty
+      weeklyMatches = thirdParty.filter(item => item.period_seconds === SEVEN_DAYS)
+    } else if (argonWeekly.length === 1) {
+      const argonGroup = timed.filter(isArgonWindow)
+      relevant = [...argonGroup, ...geminiPrimary.filter(item => !argonGroup.includes(item))]
+      weeklyMatches = argonWeekly
+    } else {
+      const extraGemini = timed.filter(item => !isThirdPartyWindow(item) && !isGeminiPrimaryWindow(item))
+      relevant = [...geminiPrimary, ...extraGemini]
+      weeklyMatches = geminiPrimary.filter(item => item.period_seconds === SEVEN_DAYS)
+    }
   } else if (provider?.id === 'zai') {
     relevant = windows.filter(item => item.unit_code === 'token')
     weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
@@ -1177,11 +1230,19 @@ function useQuotaProviders(query, enabled = true) {
   return (query.data?.providers || []).map(provider => providerForDisplay(provider, interrupted, now, query.dataUpdatedAt))
 }
 
-const statusWindowLabel = (window, tools) => window.id?.startsWith('weekly_scoped_')
-  ? displayText(window.display?.label, window.label, tools, 'window')
-  : window.period_seconds === FIVE_HOURS
-  ? tools.t('statusBar.fiveHour')
-  : window.period_seconds === SEVEN_DAYS ? tools.t('statusBar.weekly') : displayText(window.display?.label, window.label, tools, 'window')
+const statusWindowLabel = (window, tools, showGroup = false) => {
+  if (window.id?.startsWith('weekly_scoped_')) {
+    return displayText(window.display?.label, window.label, tools, 'window')
+  }
+  const base = window.period_seconds === FIVE_HOURS
+    ? tools.t('statusBar.fiveHour')
+    : window.period_seconds === SEVEN_DAYS
+      ? tools.t('statusBar.weekly')
+      : displayText(window.display?.label, window.label, tools, 'window')
+  if (!showGroup) return base
+  const group = displayText(window.display?.group, window.group, tools, 'group')
+  return group && group !== '—' ? `${group} · ${base}` : base
+}
 
 function PaceBar({ state, label, tools }) {
   const used = clampPercent(state.used ?? 0)
@@ -1198,9 +1259,9 @@ function PaceBar({ state, label, tools }) {
     }, name)) })
 }
 
-function StatusWindow({ window, provider, tools, now }) {
+function StatusWindow({ window, provider, tools, now, showGroup = false }) {
   const state = quotaPaceState(window, provider.status, now)
-  const label = statusWindowLabel(window, tools)
+  const label = statusWindowLabel(window, tools, showGroup)
   const used = state.used === null ? null : roundPercent(state.used)
   const usedText = used === null ? null : statusPercent(used, tools)
   const resetText = state.resetAt === null ? tools.t('statusBar.resetUnknown')
@@ -1224,7 +1285,12 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, weekl
   const usedText = statusPercent(used, tools)
   const providerLabelKey = `statusBar.provider.${provider.id}`
   const providerLabelResolved = tools.t(providerLabelKey)
-  const providerLabel = providerLabelResolved === providerLabelKey ? (provider.name || provider.id) : providerLabelResolved
+  const isAntigravityThirdParty = provider.id === 'antigravity-subscription-directsdk' &&
+    (weekly?.id === '3p-weekly' || (typeof weekly?.group === 'string' && /claude|gpt/i.test(weekly.group)))
+  const providerLabel = isAntigravityThirdParty
+    ? tools.t('statusBar.antigravityThirdParty')
+    : (providerLabelResolved === providerLabelKey ? (provider.name || provider.id) : providerLabelResolved)
+  const multipleGroups = new Set(relevant.map(item => item.group).filter(Boolean)).size > 1
   const title = tools.t('statusBar.usageTitle', providerLabel)
   const nextRefresh = Date.parse(provider.next_refresh_at || '')
   const cooldown = Number.isFinite(nextRefresh) ? Math.max(0, (nextRefresh - now) / 1000) : 0
@@ -1242,7 +1308,7 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, weekl
   // One line like the host's context gauge: `<label> [bar] N% [pace]`. The
   // window name the chip used to show ("7d") and the stale state live in the
   // native tooltip, which reuses the popover's own window wording.
-  const windowLabel = statusWindowLabel(weekly, tools)
+  const windowLabel = statusWindowLabel(weekly, tools, multipleGroups)
   const chipTitle = [title, weeklyState.allowance === null
     ? tools.t('statusBar.usedAria', windowLabel, usedText)
     : tools.t('statusBar.paceAria', windowLabel, usedText, statusPercent(weeklyState.allowance, tools)),
@@ -1264,7 +1330,7 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, weekl
     }) }),
     h(PopoverContent, { side: 'top', align: 'end', 'aria-label': title, className: 'pl-status-popover', children: [
       jsxs('div', { className: 'pl-status-popover-head', children: [h('h3', { children: title }), provider.plan && h('span', { children: provider.plan })] }),
-      h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now }, `${window.id}:${window.period_seconds}`)) }),
+      h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now, showGroup: multipleGroups }, `${window.id}:${window.period_seconds}`)) }),
       h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
       ['anthropic', 'openai-codex'].includes(provider.id) && (resetUrl
         ? h('div', { className: 'pl-status-resets', children: h(ResetLink, { url: resetUrl, ctx, tools }) })
@@ -1336,8 +1402,9 @@ export function StatusGaugeRoot({ ctx }) {
   if (!activeProviderId || !FOOTER_QUOTA_PROVIDER_IDS.includes(activeProviderId)) return null
   const provider = displayProviders.find(item => item.id === activeProviderId)
   if (!provider || !['ok', 'stale'].includes(provider.status)) return null
+  const activeModel = chatSelection?.model || (typeof host.state?.model?.get === 'function' ? host.state.model.get() : '') || ''
   const now = Date.now()
-  const { weekly, relevant } = selectProviderWindows(provider)
+  const { weekly, relevant } = selectProviderWindows(provider, activeModel)
   const weeklyState = weekly ? quotaPaceState(weekly, provider.status, now) : null
   const used = weeklyState?.used === null || weeklyState?.used === undefined ? null : roundPercent(weeklyState.used)
   if (used === null) return null
@@ -1427,7 +1494,7 @@ export default {
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => h(QuotaPage, { ctx }) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, order: 75, data: { path: PATH, label: ctx.i18n.t('nav.usage'), codicon: 'graph' } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'provider-limits.open', label: ctx.i18n.t('command.open'), keywords: ['quota', 'codex', 'spark', 'claude', 'gemini', 'google', 'ultra', 'deepseek', 'glm', 'zai'], run: () => host.navigate(PATH) } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'provider-limits.open', label: ctx.i18n.t('command.open'), keywords: ['quota', 'codex', 'spark', 'claude', 'gemini', 'antigravity', 'agy', 'google', 'ultra', 'deepseek', 'glm', 'zai'], run: () => host.navigate(PATH) } },
       { id: 'status-gauges', area: STATUSBAR_AREAS.right, order: 90, render: () => h(StatusGaugeRoot, { ctx }) }
     ])
   }

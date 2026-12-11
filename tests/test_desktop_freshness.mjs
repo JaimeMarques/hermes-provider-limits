@@ -102,6 +102,19 @@ const ctx = {
             fetched_at: null, age_seconds: null, facts: [], windows: [],
             problem: { code: 'provider.noQuotaApi', params: {}, retryable: false } }
         }
+        if (id === 'antigravity-subscription-directsdk') {
+          const resetAt = new Date(Date.now() + (window.fixtureOptions?.usage?.[id]?.resetHours ?? 150) * 3600000).toISOString()
+          return { id, name: 'Gemini · Antigravity', status: 'ok', url: 'https://antigravity.google',
+            fetched_at: window.fixtureOptions?.noFetchedAt ? null : new Date(Date.now() - age * 1000).toISOString(), age_seconds: age,
+            facts: [], windows: [
+              { id: 'gemini-5h', group: 'Gemini Models', unit_code: 'percent', label: '5 h', period_seconds: 18000,
+                used_percent: 8, reset_at: new Date(Date.now() + 3 * 3600000).toISOString() },
+              { id: 'gemini-weekly', group: 'Gemini Models', unit_code: 'percent', label: '7 d', period_seconds: 604800,
+                used_percent: window.fixtureOptions?.usage?.[id]?.used ?? 12, reset_at: resetAt },
+              { id: '3p-weekly', group: 'Claude and GPT models', unit_code: 'percent', label: '7 d', period_seconds: 604800,
+                used_percent: window.fixtureOptions?.usage?.[id]?.thirdPartyUsed ?? 34, reset_at: resetAt }
+            ] }
+        }
         return { id, name: 'Fixture', status: 'ok',
           fetched_at: window.fixtureOptions?.noFetchedAt ? null : new Date(Date.now() - age * 1000).toISOString(), age_seconds: age,
           facts: [{ value: 2, display: { label: { kind: 'message', code: 'fact.availableResets' } } }],
@@ -371,9 +384,10 @@ test('footer bar shows only the selected chat provider like the context gauge an
   const screenshot = process.env.PL_GAUGES_SCREENSHOT
   const page = await browserFixture(t, { hostBar: {}, viewportWidth: 1300, viewportHeight: 40, contextGauge: true,
     deviceScaleFactor: screenshot ? 2 : 1, surfaces: ['status-gauges'],
-    providerIds: ['anthropic', 'openai-codex', 'zai', 'google-ai-ultra'],
+    providerIds: ['anthropic', 'openai-codex', 'antigravity-subscription-directsdk', 'zai', 'google-ai-ultra'],
     activeProvider: 'anthropic',
-    usage: { anthropic: { used: 55, resetHours: 86 }, 'openai-codex': { used: 47, resetHours: 150 } } })
+    usage: { anthropic: { used: 55, resetHours: 86 }, 'openai-codex': { used: 47, resetHours: 150 },
+      'antigravity-subscription-directsdk': { used: 12, thirdPartyUsed: 34, resetHours: 150 } } })
 
   const inspect = () => page.evaluate(() => {
     const rect = el => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: r.bottom, height: r.height, width: r.width, centre: (r.top + r.bottom) / 2 } }
@@ -450,17 +464,26 @@ test('footer bar shows only the selected chat provider like the context gauge an
     await page.locator('#bar').screenshot({ path: screenshot.replace(/\.png$/, '-gpt.png'), animations: 'disabled' })
   }
 
-  // 3. Switch model/provider to Google AI Ultra (no live quota API) -> footer chip hides cleanly.
+  // 3. Switch to Antigravity DirectSDK Gemini model -> chip switches to Gemini live bar on one line,
+  // then to a Claude model on Antigravity -> chip switches to the Claude / GPT 3p bucket.
+  await page.evaluate(() => fixture.switchModel('antigravity-subscription-directsdk', 'gemini-4-neon'))
+  await page.waitForSelector('[data-provider-chip=antigravity-subscription-directsdk]', { timeout: 2000 })
+  assertSingleLineGauge(await inspect(), 'antigravity-subscription-directsdk', 'Gemini', '12%', '[11%]')
+  await page.evaluate(() => fixture.switchModel('antigravity-subscription-directsdk', 'claude-opus-5-5'))
+  await page.waitForFunction(() => document.querySelector('[data-provider-chip=antigravity-subscription-directsdk]')?.textContent?.includes('34%'), null, { timeout: 2000 })
+  assertSingleLineGauge(await inspect(), 'antigravity-subscription-directsdk', 'Claude / GPT', '34%', '[11%]')
+
+  // 4. Switch model/provider to Google AI Ultra (no live quota API) -> footer chip hides cleanly.
   await page.evaluate(() => fixture.switchModel('google-ai-ultra', 'gemini-4-neon'))
   await page.waitForFunction(() => document.querySelectorAll('[data-provider-chip]').length === 0, null, { timeout: 2000 })
   assert.equal(await page.locator('.pl-status-gauges').count(), 0)
 
-  // 4. Switch back to Claude -> Claude bar reappears cleanly on one line.
+  // 5. Switch back to Claude -> Claude bar reappears cleanly on one line.
   await page.evaluate(() => fixture.switchModel('anthropic', 'claude-opus-5-5'))
   await page.waitForSelector('[data-provider-chip=anthropic]', { timeout: 2000 })
   assertSingleLineGauge(await inspect(), 'anthropic', 'Claude', '55%', '[49%]')
 
-  // 5. Switch to an unsupported provider -> footer chip hides cleanly.
+  // 6. Switch to an unsupported provider -> footer chip hides cleanly.
   await page.evaluate(() => fixture.switchModel('openrouter', 'meta/llama-4'))
   await page.waitForFunction(() => document.querySelectorAll('[data-provider-chip]').length === 0, null, { timeout: 2000 })
   await page.evaluate(() => fixture.unmount())

@@ -14,6 +14,7 @@ POLL_FLOOR = {
     # One GET every 5 minutes.
     "anthropic": 300.0,
     "openai-codex": 120.0,
+    "antigravity-subscription-directsdk": 120.0,
     "zai": 180.0,
     "deepseekv4pro": 180.0,
     "google-ai-ultra": 300.0,
