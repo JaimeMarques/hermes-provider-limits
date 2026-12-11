@@ -22,7 +22,11 @@ HOSTS = {'chatgpt.com': 'openai-codex', 'api.anthropic.com': 'anthropic',
          'api.deepseekv4pro.com': 'deepseekv4pro', 'deepseekv4pro.com': 'deepseekv4pro',
          'api.z.ai': 'zai', 'open.bigmodel.cn': 'zai'}
 PROVIDERS = {'openai-codex': 'openai-codex', 'anthropic': 'anthropic', 'zai': 'zai', 'z-ai': 'zai',
-             'google-ai-ultra': 'google-ai-ultra'}
+             'google-ai-ultra': 'google-ai-ultra',
+             'antigravity-subscription-directsdk': 'antigravity-subscription-directsdk',
+             'antigravity': 'antigravity-subscription-directsdk',
+             'agy': 'antigravity-subscription-directsdk',
+             'antigravity-directsdk': 'antigravity-subscription-directsdk'}
 
 
 def numeric(value):
@@ -42,9 +46,12 @@ def classify(row):
         # A third-party Claude-compatible or official DeepSeek route is NOT the
         # reseller just because its model/provider name looks familiar.
         try:
-            host = urlsplit(base).hostname
+            parsed = urlsplit(base)
         except ValueError:
             return None
+        host = parsed.hostname
+        if parsed.scheme.lower() == 'agy' and host == 'local':
+            return 'antigravity-subscription-directsdk'
         # Google AI Ultra shares generativelanguage.googleapis.com with plain
         # Gemini API keys; never attribute API-key traffic to the Ultra plan.
         if host == 'generativelanguage.googleapis.com':

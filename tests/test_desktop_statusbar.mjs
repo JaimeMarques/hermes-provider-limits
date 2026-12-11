@@ -12,6 +12,7 @@ const quota = {
     provider('zai', 'GLM / Z.ai'),
     provider('openai-codex', 'Codex'),
     provider('anthropic', 'Claude'),
+    provider('antigravity-subscription-directsdk', 'Gemini · Antigravity'),
     { ...provider('google-ai-ultra', 'Google AI Ultra'), status: 'unavailable',
       problem: { code: 'provider.noQuotaApi', params: {}, retryable: false } }
   ]
@@ -24,7 +25,7 @@ function translate(bundles, locale, key, ...args) {
 }
 
 async function loadPlugin(statusBarEnabled = true, queryResult = { data: quota, error: null, isPending: false, isFetching: false, refetch() {} }, options = {}) {
-  const { locale = 'en', localize = false, systemTimeZone = null, activeProvider = 'anthropic', baseUrl = null, navigated = [] } = options
+  const { locale = 'en', localize = false, systemTimeZone = null, activeProvider = 'anthropic', baseUrl = null, activeModel = null, navigated = [] } = options
   const source = await fs.readFile(new URL('desktop/plugin.js', ROOT), 'utf8')
   const state = { contributions: [], queries: [], restCalls: 0, bundles: null, dateTimeOptions: [], storageWrites: [] }
   const DateTimeFormat = systemTimeZone ? class extends Intl.DateTimeFormat {
@@ -77,7 +78,7 @@ async function loadPlugin(statusBarEnabled = true, queryResult = { data: quota, 
   module.namespace.default.register(ctx)
   if (activeProvider !== undefined) {
     module.namespace.activeChatProviderAtom.set(
-      activeProvider === null ? null : { provider: activeProvider, baseUrl }
+      activeProvider === null ? null : { provider: activeProvider, baseUrl, model: activeModel }
     )
   }
   return { mod: module.namespace, state, ctx, dispose: () => disposers.forEach(fn => fn()) }
@@ -162,6 +163,9 @@ test('status bar renders ONLY the active chat provider chip, never all configure
     ['openai-codex', 'openai-codex'],
     ['zai', 'zai'],
     ['glm', 'zai'],
+    ['antigravity-subscription-directsdk', 'antigravity-subscription-directsdk'],
+    ['antigravity', 'antigravity-subscription-directsdk'],
+    ['agy', 'antigravity-subscription-directsdk'],
     ['google-ai-ultra', 'google-ai-ultra']
   ]) {
     const { state } = await loadPlugin(true, undefined, { activeProvider })
@@ -210,6 +214,35 @@ test('canonical selectors reject missing and ambiguous weekly windows', async ()
     { unit_code: 'token', period_seconds: 604800, used_percent: 40 }
   ] })
   assert.equal(selected.weekly.used_percent, 40)
+
+  const agyWindows = [
+    { id: 'gemini-5h', group: 'Gemini Models', period_seconds: 18000, used_percent: 8 },
+    { id: 'gemini-weekly', group: 'Gemini Models', period_seconds: 604800, used_percent: 2 },
+    { id: '3p-5h', group: 'Claude and GPT models', period_seconds: 18000, used_percent: 15 },
+    { id: '3p-weekly', group: 'Claude and GPT models', period_seconds: 604800, used_percent: 12 },
+    { id: 'gemini-argon-wtu-weekly', group: 'Gemini 4 Argon', period_seconds: 604800, used_percent: 25 }
+  ]
+  selected = selectProviderWindows({ id: 'antigravity-subscription-directsdk', windows: agyWindows })
+  assert.equal(selected.weekly.id, 'gemini-weekly')
+  assert.deepEqual(JSON.parse(JSON.stringify(selected.relevant.map(item => item.id))),
+    ['gemini-5h', 'gemini-weekly', 'gemini-argon-wtu-weekly'])
+
+  selected = selectProviderWindows({ id: 'antigravity-subscription-directsdk', windows: agyWindows }, 'gemini-4-argon')
+  assert.equal(selected.weekly.id, 'gemini-argon-wtu-weekly')
+  assert.deepEqual(JSON.parse(JSON.stringify(selected.relevant.map(item => item.id))),
+    ['gemini-5h', 'gemini-argon-wtu-weekly', 'gemini-weekly'])
+
+  selected = selectProviderWindows({ id: 'antigravity-subscription-directsdk', windows: agyWindows }, 'anthropic/claude-opus-5-5')
+  assert.equal(selected.weekly.id, '3p-weekly')
+  assert.deepEqual(JSON.parse(JSON.stringify(selected.relevant.map(item => item.id))), ['3p-5h', '3p-weekly'])
+
+  assert.equal(selectProviderWindows({
+    id: 'antigravity-subscription-directsdk',
+    windows: [
+      { id: 'gemini-weekly', group: 'Gemini Models', period_seconds: 604800, used_percent: 2 },
+      { id: 'gemini-weekly-2', group: 'Gemini Models', period_seconds: 604800, used_percent: 5 }
+    ]
+  }).weekly, null)
 })
 
 test('pace math honors the start threshold, stale and rolling suppression, and uncapped projection', async () => {
@@ -245,12 +278,19 @@ test('provider chips are semantic buttons inside native popovers with a native t
       ]
     : item.id === 'openai-codex'
       ? [{ id: 'weekly', group: 'Codex', period_seconds: 604800, used_percent: 30, reset_at: reset }]
+      : item.id === 'antigravity-subscription-directsdk'
+        ? [
+            { id: 'gemini-5h', group: 'Gemini Models', period_seconds: 18000, used_percent: 8, reset_at: reset },
+            { id: 'gemini-weekly', group: 'Gemini Models', period_seconds: 604800, used_percent: 2, reset_at: reset },
+            { id: '3p-weekly', group: 'Claude and GPT models', period_seconds: 604800, used_percent: 12, reset_at: reset }
+          ]
       : [{ id: 'weekly', unit_code: 'token', period_seconds: 604800, used_percent: 40, reset_at: reset }]
   }))
   const result = { data: { ...quota, providers }, error: null, isPending: false, isFetching: false, refetch() {} }
   for (const [id, expectedTitle, extraMatch] of [
     ['anthropic', 'Claude usage · Weekly window: 20% used, 43% pace allowance', /Fable/],
     ['openai-codex', 'GPT usage · Weekly window: 30% used, 43% pace allowance', null],
+    ['antigravity-subscription-directsdk', 'Gemini usage · Weekly window: 2% used, 43% pace allowance', /5-hour window/],
     ['zai', 'GLM / Z.ai usage · Weekly window: 40% used, 43% pace allowance', null]
   ]) {
     const { state } = await loadPlugin(true, result, { localize: true, activeProvider: id })
@@ -619,6 +659,10 @@ test('watchActiveChatProvider follows focus switches, model changes, draft cache
 
   // Normalizer handles aliases, custom routes, and refuses plain gemini API keys.
   assert.equal(mod.normalizeSessionProvider('google-ai-ultra'), 'google-ai-ultra')
+  assert.equal(mod.normalizeSessionProvider('antigravity-subscription-directsdk'), 'antigravity-subscription-directsdk')
+  assert.equal(mod.normalizeSessionProvider('agy'), 'antigravity-subscription-directsdk')
+  assert.equal(mod.normalizeSessionProvider('custom', [], 'agy://local'), 'antigravity-subscription-directsdk')
+  assert.equal(mod.normalizeSessionProvider('custom', [], 'http://local/v1'), null)
   assert.equal(mod.normalizeSessionProvider('gemini'), null)
   assert.equal(mod.normalizeSessionProvider('custom:ds-pro', [{ id: 'deepseekv4pro', route: 'ds-pro' }]), 'deepseekv4pro')
   assert.equal(mod.normalizeSessionProvider('custom', [], 'https://api.deepseekv4pro.com/v1'), 'deepseekv4pro')

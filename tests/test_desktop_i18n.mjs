@@ -859,3 +859,40 @@ test('Usage page renders Google AI Ultra with calm no-quota-API notice and local
   openLink[0].props.onClick()
   assert.deepEqual(opened, ['https://ai.dev/ultra'])
 })
+
+test('Usage page renders Gemini · Antigravity live quota groups and local Hermes history', async () => {
+  const opened = []
+  const data = {
+    schema_version: 3, problem: null, error: null, refresh_seconds: 60,
+    providers: [{
+      id: 'antigravity-subscription-directsdk', name: 'Gemini · Antigravity', status: 'ok',
+      source: 'agy · /usage', url: 'https://antigravity.google',
+      fetched_at: new Date().toISOString(), error: null, problem: null,
+      windows: [
+        { id: 'gemini-5h', label: '5 h', group: 'Gemini Models', unit: '%', unit_code: 'percent',
+          display: { label: { kind: 'period', value: 5, unit: 'hour' }, group: { kind: 'literal', value: 'Gemini Models' } },
+          used: null, limit: null, remaining: null, used_percent: 8, remaining_percent: 92, reset_at: null, unlimited: false, period_seconds: 18000 },
+        { id: 'gemini-weekly', label: '7 d', group: 'Gemini Models', unit: '%', unit_code: 'percent',
+          display: { label: { kind: 'period', value: 7, unit: 'day' }, group: { kind: 'literal', value: 'Gemini Models' } },
+          used: null, limit: null, remaining: null, used_percent: 2, remaining_percent: 98, reset_at: null, unlimited: false, period_seconds: 604800 }
+      ],
+      facts: []
+    }]
+  }
+  const agyHistory = { ...structuredClone(historyData), provider: 'antigravity-subscription-directsdk' }
+  const { state } = await loadPlugin({
+    quotaData: data, historyData: agyHistory,
+    os: { openExternal: url => { opened.push(url); return Promise.resolve(true) } }
+  })
+  const page = state.contributions.find(item => item.area === 'routes').render()
+  const text = flattenText(page).join(' ')
+  assert.match(text, /Gemini · Antigravity/)
+  assert.match(text, /Antigravity subscription/)
+  assert.match(text, /Gemini Models/)
+  assert.match(text, /agy · \/usage/)
+  const openLink = findNodes(page, node => typeof node.props?.onClick === 'function' &&
+    flattenText(node.props.children).join(' ') === 'Open provider')
+  assert.equal(openLink.length, 1)
+  openLink[0].props.onClick()
+  assert.deepEqual(opened, ['https://antigravity.google'])
+})

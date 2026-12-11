@@ -6,6 +6,7 @@ import copy
 from email.utils import parsedate_to_datetime
 import hashlib
 import importlib.util
+import inspect
 import json
 import math
 import re
@@ -56,9 +57,14 @@ request_with_owned_oauth = _oauth_refresh.request_with_owned_oauth
 router = APIRouter()
 TTL = 60
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
+ANTIGRAVITY_PROVIDER_ID = "antigravity-subscription-directsdk"
+ANTIGRAVITY_ALIASES = frozenset({
+    ANTIGRAVITY_PROVIDER_ID, "antigravity", "agy", "antigravity-directsdk",
+})
 NAMES = {
     "openai-codex": "Codex",
     "anthropic": "Claude",
+    ANTIGRAVITY_PROVIDER_ID: "Gemini · Antigravity",
     "google-ai-ultra": "Google AI Ultra",
     "deepseekv4pro": "DeepSeek V4 Pro",
     "zai": "GLM · Z.ai",
@@ -66,6 +72,7 @@ NAMES = {
 LINKS = {
     "openai-codex": "https://chatgpt.com/codex/settings/usage",
     "anthropic": "https://claude.ai/settings/usage",
+    ANTIGRAVITY_PROVIDER_ID: "https://antigravity.google",
     "google-ai-ultra": "https://ai.dev/ultra",
     "deepseekv4pro": "https://deepseekv4pro.com/dashboard",
     "zai": "https://z.ai/manage-apikey/subscription",
@@ -466,6 +473,245 @@ def normalize_zai(payload):
     return {"windows": windows, "facts": [], "plan": data.get("level"), "source": "api.z.ai · monitor/usage/quota/limit"}
 
 
+_ANTIGRAVITY_PERIODS = {
+    "5h": 18000,
+    "5_hour": 18000,
+    "five_hour": 18000,
+    "weekly": 604800,
+    "week": 604800,
+    "7d": 604800,
+    "seven_day": 604800,
+}
+_ANTIGRAVITY_FALLBACK_GROUPS = {
+    "gemini": "Gemini Models",
+    "claude/gpt": "Claude and GPT models",
+}
+_ANTIGRAVITY_FALLBACK_IDS = {
+    ("Gemini Models", 18000): "gemini-5h",
+    ("Gemini Models", 604800): "gemini-weekly",
+    ("Claude and GPT models", 18000): "3p-5h",
+    ("Claude and GPT models", 604800): "3p-weekly",
+}
+
+
+def _find_antigravity_groups(node, depth=0):
+    if not isinstance(node, dict) or depth > 15:
+        return None
+    groups = node.get("groups")
+    if isinstance(groups, list) and any(isinstance(g, dict) for g in groups):
+        return groups
+    for value in node.values():
+        found = _find_antigravity_groups(value, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _antigravity_period_seconds(window_kind, bucket_id=""):
+    key = str(window_kind or "").strip().lower()
+    if key in _ANTIGRAVITY_PERIODS:
+        return _ANTIGRAVITY_PERIODS[key]
+    bid = str(bucket_id or "").strip().lower()
+    if bid.endswith("-5h") or bid.endswith("_5h"):
+        return 18000
+    if bid.endswith("-weekly") or bid.endswith("_weekly"):
+        return 604800
+    return None
+
+
+def normalize_antigravity(snapshot):
+    windows = []
+    seen_ids = set()
+    raw = snapshot.get("raw") if isinstance(snapshot, dict) else getattr(snapshot, "raw", None)
+    raw_groups = _find_antigravity_groups(raw) if isinstance(raw, dict) else None
+
+    if raw_groups:
+        for group_idx, group in enumerate(raw_groups):
+            if not isinstance(group, dict):
+                continue
+            group_name = str(group.get("name") or "").strip() or f"Group {group_idx + 1}"
+            group_windows = []
+            for bucket_idx, bucket in enumerate(group.get("buckets") or []):
+                if not isinstance(bucket, dict):
+                    continue
+                raw_id = str(bucket.get("id") or bucket.get("bucketId") or bucket.get("bucket_id") or "").strip()
+                key = raw_id if raw_id and raw_id not in seen_ids else f"antigravity-{group_idx}-{bucket_idx}"
+                seen_ids.add(key)
+
+                reset_raw = bucket["reset_time"] if "reset_time" in bucket else bucket.get("resetTime")
+                reset_iso = stamp(reset_raw)
+                if "remaining_fraction" in bucket:
+                    raw_frac = bucket["remaining_fraction"]
+                elif "remainingFraction" in bucket:
+                    raw_frac = bucket["remainingFraction"]
+                else:
+                    raw_frac = None
+
+                frac = number(raw_frac)
+                if frac is not None:
+                    percent = max(0.0, min(100.0, (1.0 - frac) * 100.0)) if 0.0 <= frac <= 1.0 else None
+                elif raw_frac is None and reset_iso is not None:
+                    # Exhausted buckets may omit remaining_fraction while still carrying reset_time.
+                    percent = 100.0
+                else:
+                    percent = None
+
+                seconds = _antigravity_period_seconds(bucket.get("window"), raw_id)
+                if seconds is not None:
+                    label = duration(seconds)
+                    label_display = period_display(seconds)
+                    period = label
+                else:
+                    raw_label = str(bucket.get("name") or bucket.get("window") or key).strip()
+                    label = raw_label or "Janela não indicada"
+                    label_display = display_literal(raw_label) if raw_label else display_message("window.unspecified")
+                    period = None
+
+                group_windows.append(window(
+                    key, label, group_name,
+                    percent=percent, reset=reset_raw, period=period,
+                    label_display=label_display, group_display=display_literal(group_name),
+                    unit_code="percent", period_seconds=seconds,
+                ))
+            group_windows.sort(key=lambda item: (item["period_seconds"] is None, item["period_seconds"] or 0))
+            windows.extend(group_windows)
+    else:
+        snap_windows = snapshot.get("windows") if isinstance(snapshot, dict) else getattr(snapshot, "windows", None)
+        grouped = {}
+        for idx, item in enumerate(snap_windows or ()):
+            raw_label = str(item.get("label") if isinstance(item, dict) else getattr(item, "label", "") or "").strip()
+            used_raw = item.get("used_percent") if isinstance(item, dict) else getattr(item, "used_percent", None)
+            reset_val = item.get("reset_at") if isinstance(item, dict) else getattr(item, "reset_at", None)
+            if isinstance(reset_val, datetime):
+                reset_val = reset_val.replace(tzinfo=reset_val.tzinfo or timezone.utc).isoformat()
+            match = re.match(r"^(.*?)\s*\(([^()]+)\)\s*$", raw_label)
+            if match:
+                prefix = match.group(1).strip()
+                group_name = _ANTIGRAVITY_FALLBACK_GROUPS.get(prefix.lower(), prefix or "Antigravity")
+                window_kind = match.group(2).strip()
+            else:
+                group_name = "Antigravity"
+                window_kind = raw_label
+            seconds = _antigravity_period_seconds(window_kind)
+            candidate_id = _ANTIGRAVITY_FALLBACK_IDS.get((group_name, seconds))
+            key = candidate_id if candidate_id and candidate_id not in seen_ids else f"antigravity-{idx}"
+            seen_ids.add(key)
+            if seconds is not None:
+                label = duration(seconds)
+                label_display = period_display(seconds)
+                period = label
+            else:
+                label = window_kind or raw_label or "Janela não indicada"
+                label_display = display_literal(label) if (window_kind or raw_label) else display_message("window.unspecified")
+                period = None
+            used_pct = number(used_raw)
+            if used_pct is not None:
+                used_pct = max(0.0, min(100.0, used_pct)) if 0.0 <= used_pct <= 100.0 else None
+            grouped.setdefault(group_name, []).append(window(
+                key, label, group_name,
+                percent=used_pct, reset=reset_val, period=period,
+                label_display=label_display, group_display=display_literal(group_name),
+                unit_code="percent", period_seconds=seconds,
+            ))
+        for group_windows in grouped.values():
+            group_windows.sort(key=lambda item: (item["period_seconds"] is None, item["period_seconds"] or 0))
+            windows.extend(group_windows)
+
+    plan_raw = snapshot.get("plan") if isinstance(snapshot, dict) else getattr(snapshot, "plan", None)
+    plan = str(plan_raw).strip() if isinstance(plan_raw, str) and plan_raw.strip() else None
+    return {"windows": windows, "facts": [], "plan": plan, "source": "agy · /usage"}
+
+
+def _antigravity_plugin_disabled(cfg):
+    disabled = (cfg.get("plugins") or {}).get("disabled") or []
+    if not isinstance(disabled, (list, tuple, set)):
+        return False
+    names = {str(item).strip() for item in disabled if isinstance(item, str) and item.strip()}
+    return bool(names & {ANTIGRAVITY_PROVIDER_ID, f"model-providers/{ANTIGRAVITY_PROVIDER_ID}"})
+
+
+def _get_antigravity_profile():
+    try:
+        from providers import get_provider_profile
+        return get_provider_profile(ANTIGRAVITY_PROVIDER_ID)
+    except Exception:
+        return None
+
+
+def _antigravity_authenticated(profile):
+    """Best-effort metadata-only auth check exposed by directsdk (True/False/None)."""
+    module_name = getattr(type(profile), "__module__", "")
+    if not module_name:
+        return None
+    for name in (f"{module_name}.process", f"{module_name.rsplit('.', 1)[0]}.process"):
+        mod = sys.modules.get(name)
+        checker = getattr(mod, "is_authenticated", None)
+        if callable(checker):
+            try:
+                return bool(checker())
+            except Exception:
+                return None
+    return None
+
+
+def fetch_antigravity():
+    profile = _get_antigravity_profile()
+    if profile is None:
+        raise QuotaError(
+            "O plugin antigravity-subscription-directsdk não está ativo neste perfil Hermes.",
+            code="credentials.missing", retryable=False, hard=True,
+        )
+    fetch_fn = getattr(profile, "fetch_account_usage", None)
+    try:
+        from providers.base import ProviderProfile
+        is_base = type(profile).fetch_account_usage is ProviderProfile.fetch_account_usage
+    except Exception:
+        is_base = False
+    if not callable(fetch_fn) or is_base:
+        raise QuotaError(
+            "O plugin antigravity-subscription-directsdk instalado não expõe a consulta de quota.",
+            code="provider.fetchFailed", retryable=False,
+        )
+    try:
+        params = inspect.signature(fetch_fn).parameters
+        accepts_force = "force_refresh" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts_force = False
+    try:
+        snapshot = fetch_fn(force_refresh=True) if accepts_force else fetch_fn()
+    except Exception:
+        raise QuotaError(
+            "Não foi possível consultar a quota do Antigravity através do CLI agy.",
+            code="provider.fetchFailed", retryable=True,
+        ) from None
+    if snapshot is None:
+        if _antigravity_authenticated(profile) is False:
+            raise QuotaError(
+                "Não existe uma sessão Antigravity (agy) autenticada para este fornecedor.",
+                code="credentials.missing", retryable=False, hard=True,
+            )
+        raise QuotaError(
+            "Não foi possível consultar a quota do Antigravity através do CLI agy.",
+            code="provider.fetchFailed", retryable=True,
+        )
+    if getattr(snapshot, "unavailable_reason", None):
+        raise QuotaError(
+            "Não foi possível consultar a quota do Antigravity através do CLI agy.",
+            code="provider.fetchFailed", retryable=True,
+        )
+    fetched_at = getattr(snapshot, "fetched_at", None)
+    if isinstance(fetched_at, datetime):
+        ts = fetched_at.replace(tzinfo=fetched_at.tzinfo or timezone.utc).timestamp()
+        if _clock() - ts > _quota_cache_module.MAX_STALE_SECONDS:
+            raise QuotaError(
+                "Os dados de quota do Antigravity expiraram; tente atualizar novamente.",
+                code="provider.fetchFailed", retryable=True,
+            )
+    return normalize_antigravity(snapshot)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         # Quota credentials never follow redirects, even within a provider.
@@ -608,12 +854,24 @@ def discover():
     main = model.get("provider") if isinstance(model, dict) else None
     envs = {"anthropic": ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"), "zai": ("ZAI_API_KEY", "Z_AI_API_KEY")}
     result = []
-    for provider in ("openai-codex", "anthropic", "google-ai-ultra", "zai"):
+    for provider in ("openai-codex", "anthropic", ANTIGRAVITY_PROVIDER_ID, "google-ai-ultra", "zai"):
         pc, ac = configs.get(provider) or {}, auths.get(provider) or {}
         if not is_provider_enabled(pc) or not is_provider_enabled(ac):
             continue
-        has_store = _has_google_accounts(home) if provider == "google-ai-ultra" else False
-        enabled = bool(pc or ac or pools.get(provider) or has_store or main == provider or any(get_secret(k, "") for k in envs.get(provider, ())))
+        if provider == ANTIGRAVITY_PROVIDER_ID:
+            if _antigravity_plugin_disabled(cfg):
+                continue
+            if any(
+                not is_provider_enabled(configs.get(alias) or {})
+                or not is_provider_enabled(auths.get(alias) or {})
+                for alias in ANTIGRAVITY_ALIASES if alias != provider
+            ):
+                continue
+            main_matches = isinstance(main, str) and main.strip().lower() in ANTIGRAVITY_ALIASES
+            enabled = bool(pc or ac or pools.get(provider) or _get_antigravity_profile() is not None or main_matches)
+        else:
+            has_store = _has_google_accounts(home) if provider == "google-ai-ultra" else False
+            enabled = bool(pc or ac or pools.get(provider) or has_store or main == provider or any(get_secret(k, "") for k in envs.get(provider, ())))
         if enabled:
             result.append({"id": provider, "route": provider})
     # Endpoint identity, not model name or a substring, identifies reseller credentials.
@@ -674,6 +932,8 @@ def fetch_provider(provider):
             return result
 
         return request_with_owned_oauth("anthropic", fetch_claude)
+    if kind == ANTIGRAVITY_PROVIDER_ID:
+        return fetch_antigravity()
     if kind == "google-ai-ultra":
         from hermes_constants import get_hermes_home
         if not _has_google_ultra_credentials(get_hermes_home()):
@@ -879,6 +1139,12 @@ def _signature(home):
         path = base / "credentials" / "google_accounts.json"
         digest.update(str(path).encode())
         digest.update(json.dumps(_google_accounts_identity(base), sort_keys=True, default=str).encode())
+        for plugin_path in (
+            base / "plugins" / ANTIGRAVITY_PROVIDER_ID / "__init__.py",
+            base / "plugins" / "model-providers" / ANTIGRAVITY_PROVIDER_ID / "__init__.py",
+        ):
+            digest.update(str(plugin_path).encode())
+            digest.update(b"present" if plugin_path.is_file() else b"absent")
     from agent.secret_scope import current_secret_scope
     digest.update(json.dumps(dict(current_secret_scope() or {}), sort_keys=True).encode())
     return digest.hexdigest()
@@ -967,7 +1233,7 @@ async def quota(profile: str | None = Query(default=None, max_length=100)):
 
 @router.get('/history')
 async def history(
-    provider: Literal['openai-codex', 'anthropic', 'google-ai-ultra', 'deepseekv4pro', 'zai'],
+    provider: Literal['openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai'],
     profile: str | None = Query(default=None, max_length=100),
     q: str = Query(default='', max_length=200),
     model: str = Query(default='', max_length=200),
