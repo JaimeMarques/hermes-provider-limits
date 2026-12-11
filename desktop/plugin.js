@@ -10,6 +10,9 @@ const PREFS_STORAGE_KEY = 'statusBarPreference.v2'
 export const SUPPORTED_PROVIDER_IDS = Object.freeze([
   'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai'
 ])
+const FOOTER_QUOTA_PROVIDER_IDS = Object.freeze([
+  'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'deepseekv4pro', 'zai'
+])
 export const DEFAULT_STATUS_BAR_ENABLED = true
 export const statusBarPreferenceAtom = atom({ version: PREFS_VERSION, scopes: {} })
 export const activeChatProviderAtom = atom(null)
@@ -325,7 +328,7 @@ export const LOCALES = {
       title: 'Status bar',
       description: 'Show a compact quota bar in the bottom status bar for the provider selected in the current chat. Switches automatically when you change chats, models, or providers. Saved separately for each connection and profile.',
       activeChatLabel: 'Active chat provider',
-      note: 'When the current chat uses a provider with no live quota API (such as Google AI Ultra), the bar links to local Hermes usage. Turning this off hides the bar; the full Usage page remains available.',
+      note: 'The bar appears only when the current chat uses a provider with live quota data. When disconnected, unavailable, or using a provider without a live quota API (such as Google AI Ultra), the bar stays hidden; the full Usage page remains available.',
       provider: {
         anthropic: 'Claude',
         'openai-codex': 'GPT',
@@ -335,9 +338,6 @@ export const LOCALES = {
         zai: 'GLM / Z.ai'
       },
       antigravityThirdParty: 'Claude / GPT',
-      backendUnavailable: 'Usage backend unavailable for this connection and profile.',
-      noQuotaApi: 'No quota API',
-      openUsage: 'Open usage page',
       usageTitle: provider => `${provider} usage`,
       weekly: 'Weekly window',
       weeklyShort: '7d',
@@ -1281,13 +1281,8 @@ function StatusWindow({ window, provider, tools, now, showGroup = false }) {
   ] })
 }
 
-function ProviderGauge({ ctx, provider, query, profile, connection, tools, transportError = false, activeModel = '' }) {
-  const now = Date.now()
-  const noQuotaApi = provider.problem?.code === 'provider.noQuotaApi'
-  const { weekly, relevant } = selectProviderWindows(provider, activeModel)
-  const weeklyState = weekly ? quotaPaceState(weekly, provider.status, now) : null
-  const used = weeklyState?.used === null || weeklyState?.used === undefined ? null : roundPercent(weeklyState.used)
-  const usedText = used === null ? null : statusPercent(used, tools)
+function ProviderGauge({ ctx, provider, query, profile, connection, tools, weekly, relevant, weeklyState, used, now }) {
+  const usedText = statusPercent(used, tools)
   const providerLabelKey = `statusBar.provider.${provider.id}`
   const providerLabelResolved = tools.t(providerLabelKey)
   const isAntigravityThirdParty = provider.id === 'antigravity-subscription-directsdk' &&
@@ -1303,12 +1298,9 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
   const age = effectiveProviderAge(provider, now)
   const baseFreshness = provider.status === 'stale'
     ? `${tools.t('statusBar.freshness.stale')} · ${tools.t('statusBar.cachedAgo', compactDuration(age ?? 0, tools))}`
-    : provider.status === 'ok'
-      ? `${tools.t('statusBar.freshness.fresh')} · ${tools.t('statusBar.checkedAgo', compactDuration(age ?? 0, tools))}`
-      : noQuotaApi ? tools.t('statusBar.noQuotaApi') : tools.t('statusBar.freshness.unavailable')
+    : `${tools.t('statusBar.freshness.fresh')} · ${tools.t('statusBar.checkedAgo', compactDuration(age ?? 0, tools))}`
   const providerIssue = provider.problem || provider.error ? localizedError(provider.problem, provider.error, tools) : null
-  const issue = providerIssue || (transportError ? tools.t('error.refreshBody') : null)
-  const freshness = issue ? `${baseFreshness} · ${issue}` : baseFreshness
+  const freshness = providerIssue ? `${baseFreshness} · ${providerIssue}` : baseFreshness
   const resetFact = ['ok', 'stale'].includes(provider.status) ? provider.facts?.find(fact =>
     (fact.display?.label || legacyDescriptor(fact.label, 'factLabel'))?.code === 'fact.availableResets') : null
   const resets = Number.isSafeInteger(resetFact?.value) && resetFact.value >= 0 ? resetFact.value : null
@@ -1316,39 +1308,30 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
   // One line like the host's context gauge: `<label> [bar] N% [pace]`. The
   // window name the chip used to show ("7d") and the stale state live in the
   // native tooltip, which reuses the popover's own window wording.
-  const windowLabel = weekly ? statusWindowLabel(weekly, tools, multipleGroups) : null
-  const chipTitle = used === null
-    ? `${title} · ${noQuotaApi ? tools.t('statusBar.noQuotaApi') : tools.t('statusBar.unavailable')}`
-    : [title, weeklyState.allowance === null
-      ? tools.t('statusBar.usedAria', windowLabel, usedText)
-      : tools.t('statusBar.paceAria', windowLabel, usedText, statusPercent(weeklyState.allowance, tools)),
+  const windowLabel = statusWindowLabel(weekly, tools, multipleGroups)
+  const chipTitle = [title, weeklyState.allowance === null
+    ? tools.t('statusBar.usedAria', windowLabel, usedText)
+    : tools.t('statusBar.paceAria', windowLabel, usedText, statusPercent(weeklyState.allowance, tools)),
     provider.status === 'stale' && tools.t('statusBar.freshness.stale')].filter(Boolean).join(' · ')
   return h(Popover, { children: [
     h(PopoverTrigger, { asChild: true, children: h('button', {
       type: 'button', 'aria-label': title, title: chipTitle, 'data-provider-chip': provider.id,
       className: 'pl-status-chip inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground',
-      children: used === null
-        ? [
-            h('span', { className: 'pl-status-chip-label', children: providerLabel }),
-            h('span', { className: 'pl-status-chip-value', children: noQuotaApi ? tools.t('statusBar.noQuotaApi') : tools.t('statusBar.unavailable') })
-          ]
-        : [
-            h('span', { className: 'pl-status-chip-label', children: providerLabel }),
-            jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': weeklyState.level, children: [
-              h('span', { className: 'pl-status-chip-bar', children: compactQuotaBar(used) }),
-              ' ',
-              h('span', { className: 'pl-status-chip-percent', children: usedText })
-            ] }),
-            weeklyState.allowance !== null && h('span', { className: 'pl-status-chip-pace', children: `[${statusPercent(weeklyState.allowance, tools)}]` }),
-            provider.status === 'stale' && h('span', { className: 'text-(--ui-text-quaternary)', children: '∗' })
-          ]
+      children: [
+        h('span', { className: 'pl-status-chip-label', children: providerLabel }),
+        jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': weeklyState.level, children: [
+          h('span', { className: 'pl-status-chip-bar', children: compactQuotaBar(used) }),
+          ' ',
+          h('span', { className: 'pl-status-chip-percent', children: usedText })
+        ] }),
+        weeklyState.allowance !== null && h('span', { className: 'pl-status-chip-pace', children: `[${statusPercent(weeklyState.allowance, tools)}]` }),
+        provider.status === 'stale' && h('span', { className: 'text-(--ui-text-quaternary)', children: '∗' })
+      ]
     }) }),
     h(PopoverContent, { side: 'top', align: 'end', 'aria-label': title, className: 'pl-status-popover', children: [
       jsxs('div', { className: 'pl-status-popover-head', children: [h('h3', { children: title }), provider.plan && h('span', { children: provider.plan })] }),
-      relevant.length
-        ? h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now, showGroup: multipleGroups }, `${window.id}:${window.period_seconds}`)) })
-        : !noQuotaApi && h('p', { children: tools.t('statusBar.unavailable') }),
-      !noQuotaApi && h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
+      h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now, showGroup: multipleGroups }, `${window.id}:${window.period_seconds}`)) }),
+      h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
       ['anthropic', 'openai-codex'].includes(provider.id) && (resetUrl
         ? h('div', { className: 'pl-status-resets', children: h(ResetLink, { url: resetUrl, ctx, tools }) })
         : h('dl', { className: 'pl-status-resets', children: h(Fact, {
@@ -1358,9 +1341,7 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, trans
           } }
         }) })),
       h('div', { className: 'pl-status-freshness', children: freshness }),
-      noQuotaApi
-        ? h(Button, { variant: 'secondary', size: 'sm', onClick: () => host.navigate(PATH), children: tools.t('statusBar.openUsage') })
-        : h(Button, { variant: 'secondary', size: 'sm', disabled: refreshDisabled, onClick: () => { if (!refreshDisabled) query.refetch() }, children: query.isFetching ? tools.t('action.refreshing') : cooldown > 0 ? tools.t('statusBar.refreshEligible', compactDuration(cooldown, tools)) : tools.t('action.refresh') }),
+      h(Button, { variant: 'secondary', size: 'sm', disabled: refreshDisabled, onClick: () => { if (!refreshDisabled) query.refetch() }, children: query.isFetching ? tools.t('action.refreshing') : cooldown > 0 ? tools.t('statusBar.refreshEligible', compactDuration(cooldown, tools)) : tools.t('action.refresh') }),
       h('div', { className: 'pl-status-provenance', children: tools.t('statusBar.provenance', profile, connection) })
     ] })
   ] })
@@ -1390,7 +1371,10 @@ export function StatusGaugeRoot({ ctx }) {
   const statusBarEnabled = statusBarEnabledForScope(preferences, connection, profile)
   const chatSelection = useTrackedChatProvider(ctx, client, profile, connection)
   const directProviderId = normalizeSessionProvider(chatSelection?.provider, [], chatSelection?.baseUrl)
-  const shouldQuery = statusBarEnabled && (Boolean(directProviderId) || isCustomProviderCandidate(chatSelection))
+  const shouldQuery = statusBarEnabled && (
+    (Boolean(directProviderId) && FOOTER_QUOTA_PROVIDER_IDS.includes(directProviderId)) ||
+    isCustomProviderCandidate(chatSelection)
+  )
   const query = useQuery(quotaQueryOptions(ctx, connection, profile, shouldQuery))
   const displayProviders = useQuotaProviders(query, shouldQuery)
   const activeProviderId = normalizeSessionProvider(chatSelection?.provider, displayProviders, chatSelection?.baseUrl)
@@ -1414,19 +1398,16 @@ export function StatusGaugeRoot({ ctx }) {
   }, [rootNode, activeProviderId])
 
   if (!shouldQuery) return null
-  if (query.error && isBackendUnavailableError(query.error)) {
-    return h('span', { role: 'status', children: tools.t('statusBar.backendUnavailable') })
-  }
-  if (query.data?.problem || query.data?.error) {
-    return h('span', { role: 'alert', children: localizedError(query.data.problem, query.data.error, tools) })
-  }
-  if (query.error && !query.data) {
-    return h('span', { role: 'alert', children: tools.t('error.refreshBody') })
-  }
-  if (!activeProviderId) return null
+  if (query.error || query.data?.problem || query.data?.error) return null
+  if (!activeProviderId || !FOOTER_QUOTA_PROVIDER_IDS.includes(activeProviderId)) return null
   const provider = displayProviders.find(item => item.id === activeProviderId)
-  if (!provider) return null
+  if (!provider || !['ok', 'stale'].includes(provider.status)) return null
   const activeModel = chatSelection?.model || (typeof host.state?.model?.get === 'function' ? host.state.model.get() : '') || ''
+  const now = Date.now()
+  const { weekly, relevant } = selectProviderWindows(provider, activeModel)
+  const weeklyState = weekly ? quotaPaceState(weekly, provider.status, now) : null
+  const used = weeklyState?.used === null || weeklyState?.used === undefined ? null : roundPercent(weeklyState.used)
+  if (used === null) return null
   return h('div', { className: 'pl-status-gauges', 'data-gauge-count': 1,
     'data-crowded': crowded ? '' : undefined, ref: setRootNode, children: [
     h('style', { children: STATUS_CSS }),
@@ -1434,7 +1415,7 @@ export function StatusGaugeRoot({ ctx }) {
       'aria-label': tools.t('command.open'), onClick: () => host.navigate(PATH),
       children: tools.t('nav.usage') }),
     h('div', { className: 'pl-status-chips', children: [
-      h(ProviderGauge, { ctx, provider, query, profile, connection, tools, transportError: Boolean(query.error), activeModel }, provider.id)
+      h(ProviderGauge, { ctx, provider, query, profile, connection, tools, weekly, relevant, weeklyState, used, now }, provider.id)
     ] })
   ] })
 }

@@ -27,9 +27,12 @@ from the Usage page; the Usage page remains available either way.
 
 One status root and the Usage page share the same schema-v3 quota request and
 React Query cache. When the status bar is turned off or the current chat uses
-an unsupported provider, no quota query runs while the Usage page is closed.
-When the current chat uses Google AI Ultra (no live quota API), the bar shows
-`Gemini Ultra · No quota API` and links to the Usage page for local history.
+an unsupported provider or a provider without a live quota API (such as Google
+AI Ultra), no quota query runs while the Usage page is closed and the footer
+bar stays hidden. When Hermes is disconnected, the backend is unavailable, or
+the active provider has no working weekly quota, the footer bar also stays
+hidden rather than showing error text; diagnostics and local history remain
+available on the Usage page.
 
 Compact chips show only the unambiguous overall weekly window. Clicking opens a
 native popover with used quota, pace when meaningful, reset time, freshness,

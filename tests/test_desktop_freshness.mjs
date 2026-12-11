@@ -78,6 +78,7 @@ import { bundles, host, emitHostEvent } from '@hermes/plugin-sdk'
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const registrations = [], disposers = []
 let calls = 0, age = window.fixtureOptions?.initialAge ?? 895
+let restError = window.fixtureOptions?.restError ?? null
 const initialActiveProvider = window.fixtureOptions?.activeProvider ?? window.fixtureOptions?.providerId ?? 'anthropic'
 window.__activeChatModelOptions = { provider: initialActiveProvider, model: host.state.model.get() }
 if (window.fixtureOptions?.seedModelOptionsCache !== false) {
@@ -92,6 +93,7 @@ const ctx = {
   rest: async url => {
     if (!url.startsWith('/quota?')) return { sessions: [], models: [], total_sessions: 0, totals: { total_tokens: 0 } }
     calls++
+    if (restError) throw new Error(restError)
     const ids = window.fixtureOptions?.providerIds ?? [window.fixtureOptions?.providerId ?? 'anthropic']
     return { schema_version: 3, profile: 'angel', profile_identity: { name: 'angel', id: 'b'.repeat(64) },
       refresh_seconds: 60, providers: ids.map(id => {
@@ -142,9 +144,11 @@ window.fixture = {
   state: () => {
     const query = client.getQueryCache().find({ queryKey: key })
     return { fetchStatus: query.state.fetchStatus, error: query.state.error, calls,
-      observers: query.getObserversCount(), fetchedAt: query.state.data?.providers[0].fetched_at, cachedStatus: query.state.data?.providers[0].status,
-      cachedWindows: query.state.data?.providers[0].windows.length }
+      observers: query.getObserversCount(), fetchedAt: query.state.data?.providers?.[0]?.fetched_at, cachedStatus: query.state.data?.providers?.[0]?.status,
+      cachedWindows: query.state.data?.providers?.[0]?.windows?.length ?? 0 }
   },
+  setRestError: msg => { restError = msg },
+  refetch: () => client.refetchQueries({ queryKey: key }),
   switchModel: (provider, model, sessionId = host.state.focusedSessionId.get()) => {
     window.__activeChatModelOptions = { provider, model }
     const scope = sessionId || 'global'
@@ -234,9 +238,14 @@ async function browserFixture(t, options = {}) {
     : '<div id="root"></div>')
   await page.evaluate(options => { window.fixtureOptions = options }, options)
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
-  await page.clock.runFor(10)
-  await page.waitForFunction(() => fixture.state().observers > 0 &&
-    (window.fixtureOptions.enabled === false || document.querySelector('[data-provider-chip]')), null, { timeout: 3000 }).catch(async error => {
+  await page.clock.runFor(options.restError ? 5000 : 10)
+  await page.waitForFunction(() => fixture.state().observers > 0 && (
+    window.fixtureOptions.enabled === false
+      ? true
+      : window.fixtureOptions.expectHidden
+        ? Boolean(document.querySelector('#page .pl-section, #page .pl-alert'))
+        : Boolean(document.querySelector('[data-provider-chip]'))
+  ), null, { timeout: 3000 }).catch(async error => {
     throw new Error(`${error.message}; errors: ${JSON.stringify(errors)}; DOM: ${await page.locator('#root').innerText()}`)
   })
   t.after(() => assert.deepEqual(errors, [], 'browser runtime errors'))
@@ -276,18 +285,16 @@ for (const providerId of ['anthropic', 'openai-codex']) for (const noFetchedAt o
     // No manual rerender, query-cache write or observer notification at expiry:
     // only time passes while the real QueryObserver's refetch remains paused.
     await page.clock.runFor(2000)
-    for (const selector of ['#page .pl-section', '#status-gauges']) {
-      const rendered = await page.locator(selector).innerText()
-      assert.doesNotMatch(rendered, /27%/, `${selector} must remove expired quota`)
-      assert.match(rendered, /Unavailable/i)
-    }
+    const pageRendered = await page.locator('#page .pl-section').innerText()
+    assert.doesNotMatch(pageRendered, /27%/, '#page .pl-section must remove expired quota')
+    assert.match(pageRendered, /Unavailable/i)
+    assert.equal((await page.locator('#status-gauges').innerText()).trim(), '', '#status-gauges must hide expired quota')
+    assert.equal(await page.locator('#status-gauges [data-provider-chip]').count(), 0)
     assert.equal(await page.locator('.pl-status-chip-pace, .pl-status-window, .pl-window').count(), 0)
-    assert.doesNotMatch(await page.locator('#status-gauges').innerText(), /Fresh/)
     const expired = await page.evaluate(() => fixture.state())
     assert.equal(expired.calls, 1, 'age timer never polls')
     assert.equal(expired.cachedStatus, 'ok', 'display aging does not mutate shared cache')
     assert.equal(expired.cachedWindows, 1)
-    assert.equal(await page.locator('.pl-status-resets dd').innerText(), 'Not reported')
 
     await page.evaluate(() => fixture.resume())
     await page.clock.runFor(10)
@@ -300,15 +307,36 @@ for (const providerId of ['anthropic', 'openai-codex']) for (const noFetchedAt o
   })
 }
 
-test('already expired successful responses are unavailable even with an idle error-free observer', async t => {
-  const page = await browserFixture(t, { initialAge: 901 })
+test('already expired successful responses stay unavailable on Usage and hidden in the footer', async t => {
+  const page = await browserFixture(t, { initialAge: 901, expectHidden: true })
   const state = await page.evaluate(() => fixture.state())
   assert.equal(state.fetchStatus, 'idle')
   assert.equal(state.error, null)
-  for (const selector of ['#page .pl-section', '#status-gauges']) {
-    assert.match(await page.locator(selector).innerText(), /Unavailable/i)
-    assert.doesNotMatch(await page.locator(selector).innerText(), /27%/)
-  }
+  assert.match(await page.locator('#page .pl-section').innerText(), /Unavailable/i)
+  assert.doesNotMatch(await page.locator('#page .pl-section').innerText(), /27%/)
+  assert.equal((await page.locator('#status-gauges').innerText()).trim(), '')
+  assert.equal(await page.locator('#status-gauges [data-provider-chip]').count(), 0)
+  await page.evaluate(() => fixture.unmount())
+})
+
+test('footer bar stays hidden on connection or backend failure while Usage keeps the alert, then recovers', async t => {
+  const page = await browserFixture(t, { restError: 'connection refused', initialAge: 10, expectHidden: true })
+  assert.match(await page.locator('#page .pl-alert').innerText(), /Check the Hermes connection and try Refresh/)
+  assert.equal((await page.locator('#status-gauges').innerText()).trim(), '')
+  assert.equal(await page.locator('#status-gauges [data-provider-chip]').count(), 0)
+
+  // Once the connection works again, the footer bar appears automatically.
+  await page.evaluate(async () => { fixture.setRestError(null); await fixture.refetch() })
+  await page.clock.runFor(10)
+  await page.waitForSelector('#status-gauges [data-provider-chip=anthropic]', { timeout: 2000 })
+  assert.match(await page.locator('#status-gauges').innerText(), /27%/)
+
+  // Dropping connection again hides the footer bar instead of rendering error text.
+  await page.evaluate(() => { fixture.setRestError('connection refused'); void fixture.refetch() })
+  await page.clock.runFor(5000)
+  assert.equal((await page.locator('#status-gauges').innerText()).trim(), '')
+  assert.equal(await page.locator('#status-gauges [data-provider-chip]').count(), 0)
+  assert.match(await page.locator('#page .pl-alert').innerText(), /Check the Hermes connection and try Refresh/)
   await page.evaluate(() => fixture.unmount())
 })
 
@@ -445,23 +473,17 @@ test('footer bar shows only the selected chat provider like the context gauge an
   await page.waitForFunction(() => document.querySelector('[data-provider-chip=antigravity-subscription-directsdk]')?.textContent?.includes('34%'), null, { timeout: 2000 })
   assertSingleLineGauge(await inspect(), 'antigravity-subscription-directsdk', 'Claude / GPT', '34%', '[11%]')
 
-  // 4. Switch model/provider to Google AI Ultra -> chip switches to Gemini Ultra · No quota API on one line.
+  // 4. Switch model/provider to Google AI Ultra (no live quota API) -> footer chip hides cleanly.
   await page.evaluate(() => fixture.switchModel('google-ai-ultra', 'gemini-4-neon'))
-  await page.waitForSelector('[data-provider-chip=google-ai-ultra]', { timeout: 2000 })
-  const ultraLayout = await inspect()
-  assert.equal(ultraLayout.chips.length, 1)
-  assert.equal(ultraLayout.chips[0].id, 'google-ai-ultra')
-  assert.equal(ultraLayout.chips[0].text, 'Gemini UltraNo quota API')
-  assert.ok(ultraLayout.chips[0].box.height <= ultraLayout.bar.height + 0.5)
-  assert.ok(ultraLayout.chips[0].scrollHeight <= ultraLayout.chips[0].clientHeight)
-  for (const line of ultraLayout.chips[0].lines) {
-    assert.ok(Math.abs(line.centre - ultraLayout.chips[0].lines[0].centre) <= 1)
-  }
-  if (screenshot) {
-    await page.locator('#bar').screenshot({ path: screenshot.replace(/\.png$/, '-ultra.png'), animations: 'disabled' })
-  }
+  await page.waitForFunction(() => document.querySelectorAll('[data-provider-chip]').length === 0, null, { timeout: 2000 })
+  assert.equal(await page.locator('.pl-status-gauges').count(), 0)
 
-  // 5. Switch to an unsupported provider -> footer chip hides cleanly.
+  // 5. Switch back to Claude -> Claude bar reappears cleanly on one line.
+  await page.evaluate(() => fixture.switchModel('anthropic', 'claude-opus-5-5'))
+  await page.waitForSelector('[data-provider-chip=anthropic]', { timeout: 2000 })
+  assertSingleLineGauge(await inspect(), 'anthropic', 'Claude', '55%', '[49%]')
+
+  // 6. Switch to an unsupported provider -> footer chip hides cleanly.
   await page.evaluate(() => fixture.switchModel('openrouter', 'meta/llama-4'))
   await page.waitForFunction(() => document.querySelectorAll('[data-provider-chip]').length === 0, null, { timeout: 2000 })
   await page.evaluate(() => fixture.unmount())
