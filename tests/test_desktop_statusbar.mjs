@@ -5,13 +5,20 @@ import vm from 'node:vm'
 
 const ROOT = new URL('../', import.meta.url)
 const PROFILE_ID = 'b'.repeat(64)
-const provider = (id, name) => ({ id, name, status: 'ok', windows: [], facts: [] })
+const weeklyWindow = id => ({
+  id: 'seven_day',
+  group: id === 'openai-codex' ? 'Codex' : 'Claude',
+  unit_code: id === 'zai' ? 'token' : 'percent',
+  period_seconds: 604800,
+  used_percent: 25
+})
+const provider = (id, name, windows = []) => ({ id, name, status: 'ok', windows, facts: [] })
 const quota = {
   schema_version: 3, profile: 'angel', profile_identity: { name: 'angel', id: PROFILE_ID },
   providers: [
-    provider('zai', 'GLM / Z.ai'),
-    provider('openai-codex', 'Codex'),
-    provider('anthropic', 'Claude'),
+    provider('zai', 'GLM / Z.ai', [weeklyWindow('zai')]),
+    provider('openai-codex', 'Codex', [weeklyWindow('openai-codex')]),
+    provider('anthropic', 'Claude', [weeklyWindow('anthropic')]),
     { ...provider('google-ai-ultra', 'Google AI Ultra'), status: 'unavailable',
       problem: { code: 'provider.noQuotaApi', params: {}, retryable: false } }
   ]
@@ -144,8 +151,8 @@ test('disabled status bar renders null with one disabled shared query', async ()
   assert.equal(state.restCalls, 0)
 })
 
-test('unsupported or unresolved chat provider renders null with zero quota queries', async () => {
-  for (const activeProvider of [null, 'openrouter', 'ollama', 'gemini', 'google']) {
+test('unsupported, unresolved, or no-quota-API chat provider renders null with zero quota queries', async () => {
+  for (const activeProvider of [null, 'openrouter', 'ollama', 'gemini', 'google', 'google-ai-ultra', 'google_ai_ultra']) {
     const { state } = await loadPlugin(true, undefined, { activeProvider })
     const status = state.contributions.find(item => item.area === 'status-right')
     assert.equal(status.render(), null)
@@ -161,8 +168,7 @@ test('status bar renders ONLY the active chat provider chip, never all configure
     ['claude', 'anthropic'],
     ['openai-codex', 'openai-codex'],
     ['zai', 'zai'],
-    ['glm', 'zai'],
-    ['google-ai-ultra', 'google-ai-ultra']
+    ['glm', 'zai']
   ]) {
     const { state } = await loadPlugin(true, undefined, { activeProvider })
     const root = state.contributions.find(item => item.area === 'status-right').render()
@@ -280,6 +286,7 @@ test('Claude and GPT show one read-only reset fact below quotas; Z.ai never does
   for (const count of [2, 0, undefined, null, -1, 0.5, true, '2']) {
     const providers = quota.providers.map(item => ({ ...item,
       windows: [{ id: 'seven_day', group: item.id === 'openai-codex' ? 'Codex' : 'Claude',
+        unit_code: item.id === 'zai' ? 'token' : 'percent',
         period_seconds: 604800, used_percent: 22 }],
       facts: count === undefined ? [] : [{ value: count,
         display: { label: { kind: 'message', code: 'fact.availableResets' } } }]
@@ -307,23 +314,18 @@ test('Claude and GPT show one read-only reset fact below quotas; Z.ai never does
   }
 })
 
-test('Google AI Ultra footer chip shows No quota API and opens Usage page from popover', async () => {
-  const navigated = []
-  const { state } = await loadPlugin(true, undefined, {
-    localize: true, activeProvider: 'google-ai-ultra', navigated
-  })
-  const root = state.contributions.find(item => item.area === 'status-right').render()
-  const button = walk(root).find(node => node.props?.['data-provider-chip'] === 'google-ai-ultra')
-  assert.ok(button)
-  assert.equal(text(button), 'Gemini Ultra No quota API')
-  assert.equal(button.props.title, 'Gemini Ultra usage · No quota API')
-  const content = walk(root).find(node => node.type === 'PopoverContent')
-  assert.match(text(content), /Google AI Ultra does not expose a live quota API/)
-  assert.equal(walk(content).filter(node => node.props?.className === 'pl-pace-legend').length, 0)
-  const openBtn = walk(content).find(node => node.type === 'Button' && text(node) === 'Open usage page')
-  assert.ok(openBtn)
-  openBtn.props.onClick()
-  assert.deepEqual(navigated, ['/provider-limits'])
+test('provider without an unambiguous weekly window hides the footer bar', async () => {
+  for (const windows of [[], [{ id: 'five_hour', group: 'Claude', period_seconds: 18000, used_percent: 10 }], [
+    { id: 'seven_day', group: 'Claude', period_seconds: 604800, used_percent: 20 },
+    { id: 'seven_day', group: 'Claude', period_seconds: 604800, used_percent: 30 }
+  ]]) {
+    const { state } = await loadPlugin(true, {
+      data: { ...quota, providers: [{ ...provider('anthropic', 'Claude'), windows }] },
+      error: null, isPending: false, isFetching: false, refetch() {}
+    })
+    const root = state.contributions.find(item => item.area === 'status-right').render()
+    assert.equal(root, null)
+  }
 })
 
 test('status chip colors usage by pace severity and keeps allowance dim', async () => {
@@ -352,32 +354,29 @@ test('status chip colors usage by pace severity and keeps allowance dim', async 
   assert.match(styles, /\.pl-pace-value\{color:var\(--ui-yellow\)/)
 })
 
-test('backend 404 renders the scoped unavailable state instead of provider data', async () => {
+test('backend 404 hides the footer bar and stops polling', async () => {
   const result = { data: undefined, error: new Error('404 not found'), isPending: false, isFetching: false, refetch() {} }
   const { state } = await loadPlugin(true, result)
   const root = state.contributions.find(item => item.area === 'status-right').render()
-  assert.match(text(root), /statusBar\.backendUnavailable/)
-  assert.equal(walk(root).filter(node => node.props?.['data-provider-chip']).length, 0)
+  assert.equal(root, null)
 })
 
-test('backend discovery problem remains visible when no provider rows were returned', async () => {
+test('backend discovery problem hides the footer bar', async () => {
   const result = { data: { ...quota, providers: [], problem: { code: 'credentials.unreadable' } },
     error: null, isPending: false, isFetching: false, refetch() {} }
   const { state } = await loadPlugin(true, result, { localize: true })
   const root = state.contributions.find(item => item.area === 'status-right').render()
-  assert.match(text(root), /credentials could not be read/)
-  assert.equal(walk(root).filter(node => node.props?.['data-provider-chip']).length, 0)
+  assert.equal(root, null)
 })
 
-test('initial non-404 quota transport failure is visible and remains retryable', async () => {
+test('initial transport or schema failure hides the footer bar while transport errors remain retryable', async () => {
   const error = new Error('connection refused')
   const result = { data: undefined, error, isPending: false, isFetching: false, refetch() {} }
   const { state } = await loadPlugin(true, result)
   const root = state.contributions.find(item => item.area === 'status-right').render()
   const options = state.queries[0]
 
-  assert.match(text(root), /error\.refreshBody/)
-  assert.equal(walk(root).filter(node => node.props?.['data-provider-chip']).length, 0)
+  assert.equal(root, null)
   assert.equal(options.refetchInterval({ state: { error } }), 60_000)
   assert.equal(options.retry(0, error), true)
   assert.equal(options.retry(1, error), true)
@@ -385,9 +384,13 @@ test('initial non-404 quota transport failure is visible and remains retryable',
   const notFound = new Error('404 not found')
   assert.equal(options.refetchInterval({ state: { error: notFound } }), false)
   assert.equal(options.retry(0, notFound), false)
+
+  const staleSchema = { data: undefined, error: new Error('INVALID_RESPONSE'), isPending: false, isFetching: false, refetch() {} }
+  const { state: schemaState } = await loadPlugin(true, staleSchema)
+  assert.equal(schemaState.contributions.find(item => item.area === 'status-right').render(), null)
 })
 
-test('cached quota data is marked stale when its background refetch fails', async () => {
+test('transport failure hides the footer bar even when cached quota data exists', async () => {
   const reset = new Date(Date.now() + 4 * 86400000).toISOString()
   const cached = {
     ...quota,
@@ -400,11 +403,26 @@ test('cached quota data is marked stale when its background refetch fails', asyn
   const result = { data: cached, error: new Error('connection refused'), isPending: false, isFetching: false, refetch() {} }
   const { state } = await loadPlugin(true, result)
   const root = state.contributions.find(item => item.area === 'status-right').render()
-  const rendered = text(root)
+  assert.equal(root, null)
+})
 
+test('backend-served stale quota within the 900-second ceiling still renders in the footer', async () => {
+  const reset = new Date(Date.now() + 4 * 86400000).toISOString()
+  const stale = {
+    ...quota,
+    providers: [{
+      ...provider('anthropic', 'Claude'),
+      status: 'stale',
+      age_seconds: 75,
+      windows: [{ id: 'seven_day', period_seconds: 604800, used_percent: 20, reset_at: reset }]
+    }]
+  }
+  const result = { data: stale, error: null, isPending: false, isFetching: false, refetch() {} }
+  const { state } = await loadPlugin(true, result)
+  const root = state.contributions.find(item => item.area === 'status-right').render()
+  const rendered = text(root)
   assert.equal(walk(root).filter(node => node.props?.['data-provider-chip']).length, 1)
   assert.match(rendered, /statusBar\.freshness\.stale/)
-  assert.match(rendered, /error\.refreshBody/)
   assert.doesNotMatch(rendered, /statusBar\.freshness\.fresh/)
 })
 
@@ -418,7 +436,7 @@ test('cached transport failures age from fetched_at instead of freezing server a
   assert.equal(mod.effectiveProviderAge({ age_seconds: 75, fetched_at: null }, now), 75)
 })
 
-test('transport failures cannot display quota older than the 900-second ceiling', async () => {
+test('expired quota older than the 900-second ceiling hides the footer bar', async () => {
   const cached = {
     ...provider('anthropic', 'Claude'),
     age_seconds: 0,
@@ -427,16 +445,14 @@ test('transport failures cannot display quota older than the 900-second ceiling'
       reset_at: new Date(Date.now() + 86400000).toISOString() }]
   }
   const { state } = await loadPlugin(true, {
-    data: { ...quota, providers: [cached] }, error: new Error('connection refused'),
+    data: { ...quota, providers: [cached] }, error: null,
     isPending: false, isFetching: false, refetch() {}
   }, { localize: true })
   const root = state.contributions.find(item => item.area === 'status-right').render()
-  assert.match(text(root), /Unavailable/)
-  assert.doesNotMatch(text(root), /27%/)
-  assert.equal(walk(root).filter(node => node.props?.role === 'progressbar').length, 0)
+  assert.equal(root, null)
 })
 
-test('transport failure preserves an unavailable provider hard-auth state and problem', async () => {
+test('unavailable provider hard-auth state hides the footer bar', async () => {
   const hardAuth = {
     ...provider('anthropic', 'Claude'),
     status: 'unavailable',
@@ -446,21 +462,14 @@ test('transport failure preserves an unavailable provider hard-auth state and pr
   }
   const result = {
     data: { ...quota, providers: [hardAuth] },
-    error: new Error('connection refused'),
+    error: null,
     isPending: false,
     isFetching: false,
     refetch() {}
   }
   const { state } = await loadPlugin(true, result, { localize: true })
   const root = state.contributions.find(item => item.area === 'status-right').render()
-  const rendered = text(root)
-
-  assert.equal(walk(root).filter(node => node.props?.['data-provider-chip']).length, 1)
-  assert.match(rendered, /Unavailable/)
-  assert.match(rendered, /Authentication expired or denied/)
-  assert.match(rendered, /Available resets Not reported/)
-  assert.doesNotMatch(rendered, /Stale/)
-  assert.doesNotMatch(rendered, /Check the Hermes connection and try Refresh/)
+  assert.equal(root, null)
 })
 
 test('Arabic status gauges localize percentages and use the system time zone', async () => {
