@@ -5,15 +5,15 @@ import type { ComponentType, ReactNode, Dispatch, SetStateAction } from 'react'
 type Direction = 'remaining' | 'used'
 type View = 'overview' | 'focus' | 'customize'
 type Scope = { connection: string | null, profile: string }
-type Tools = { t(key: string, ...args: (string | number)[]): string, number: Intl.NumberFormat, dateTime: Intl.DateTimeFormat }
+type Tools = { t(key: string, ...args: (string | number)[]): string, number: Intl.NumberFormat, dateTime: Intl.DateTimeFormat, statusDateTime: Intl.DateTimeFormat }
 type Lane = { id: string, period_seconds?: number, group?: string, label?: string, used_percent?: number | string | null,
   unlimited?: boolean, rolling?: boolean, reset_at?: string, display?: { group?: unknown, label?: unknown } }
 type FactValue = { label?: string, value?: unknown, unit_code?: string, headline?: boolean, scope?: string,
   unit?: string, currency_code?: string, decimal_places?: number, display?: {label?: {code?: string}} }
-type Row = { id: string, name: string, account_key?: string, alias?: string, plan?: string, status: string,
+type Row = { members?:Row[], fallback?:boolean, active?:boolean, next_refresh_at?:string, id: string, name: string, account_key?: string, alias?: string, plan?: string, status: string,
   windows: Lane[], facts: FactValue[], accounts?: Row[], age_seconds?: number, limit_reached?: boolean,
   problem?: { code?: string }, error?: unknown }
-type Prefs = {mode:'active'|'selected', selected:string[], style:'rings'|'bars', rings: Direction, bars: Direction,
+type Prefs = {popup:'ledger'|'rails'|'orbit', mode:'active'|'selected', selected:string[], style:'rings'|'bars', rings: Direction, bars: Direction,
   accounts:Record<string, { aliases?:Record<string,string> }> }
 type Item = {provider:Row, tip:string}
 type Context = Scope & { tools:Tools, ctx:unknown, providers:Row[], settings:Prefs, active:string|null,
@@ -29,7 +29,7 @@ declare const SelectTrigger:ComponentType<{className:string,children:ReactNode}>
 declare const SelectValue:ComponentType<{children?:ReactNode}>
 declare const SelectContent:ComponentType<{children:ReactNode}>
 declare const SelectItem:ComponentType<{className:string,value:string,children:ReactNode}>
-declare const GaugeFace:ComponentType<{item:Item,settings:Prefs,tools:Tools}>
+declare const PreviewGauge:ComponentType<{item:Item,context:Context}>
 declare const Provider:ComponentType<{provider:Row,ctx:unknown,tools:Tools,direction:Direction,dial:ReactNode}>
 declare const UsageHistory:ComponentType<Scope & {ctx:unknown,provider:string,tools:Tools}>
 declare function gaugeItems(rows:Row[], settings:Prefs, active:string|null, model:string, tools:Tools, now:number):Item[]
@@ -226,8 +226,7 @@ function Preview({context:c}:{context:Context}) {
   const items=enabled?gaugeItems(providers,settings,active,settings.mode==='active'?model:'',tools,Date.now()):[]
   return <div className="pl-preview" aria-live="polite">
     {items.length===0?tools.t(!enabled?'usage.off':settings.mode==='active'?'usage.noActive':'usage.empty'):
-      items.map(item=><span className="pl-status-chip" key={item.provider.id+':'+(item.provider.account_key||'')} title={item.tip}>
-        <GaugeFace item={item} tools={tools} settings={settings}/></span>)}
+      items.map(item=><PreviewGauge key={item.provider.id+':'+(item.provider.account_key||'')} item={item} context={c}/>)}
   </div>
 }
 
@@ -299,4 +298,118 @@ export function SessionLedger({sessions,tools}:{sessions:Session[],tools:Tools})
       </details>
     })}
   </section>
+}
+
+// Status menus read the same snapshot as the chip. Model selection only decides
+// the chip's headline; Antigravity's other pools must stay visible on click.
+type MenuProps = Scope & {provider:Row, settings:Prefs, ctx:unknown, tools:Tools, now:number,
+  query:{isFetching:boolean,refetch:()=>unknown}}
+declare const host:{navigate(path:string):void}, PATH:string
+declare const MenuFacts:ComponentType<{provider:Row,tools:Tools,ctx:unknown}>
+declare function quotaPaceState(w:Lane,status:string,now:number):{used:number|null,allowance:number|null,resetAt:number|null}
+declare function effectiveProviderAge(row:Row,now:number):number|null
+declare function statusWindowLabel(w:Lane,tools:Tools):string
+declare function statusPercent(value:number,tools:Tools):string
+declare function roundPercent(value:number):number
+
+function popupGroups(p:Row,tools:Tools) {
+  const groups=new Map<string,Lane[]>()
+  if(p.status!=='ok' && p.status!=='stale')return groups
+  const agy=p.id==='antigravity-subscription-directsdk'
+  const windows=agy ? p.windows || [] : selectProviderWindows(p).relevant
+  const several=new Set(windows.map(w=>w.group).filter(Boolean)).size>1
+  for(const w of windows){
+    const label=displayText(w.display?.group,w.group,tools,'group')
+    let group=several && label!=='—'?label:''
+    if(agy){
+      if(/^3p-(5h|weekly)$/.test(w.id)||/^claude (and|\/) gpt( models)?$/i.test(w.group||''))group=tools.t('statusBar.antigravityThirdParty')
+      else if(/^gemini-(5h|weekly)$/.test(w.id))group=tools.t('menu.pool')
+      else group=label && label!=='—'?label:tools.t('menu.defaultPool')
+    }
+    if(!groups.has(group))groups.set(group,[])
+    groups.get(group)!.push(w)
+  }
+  if(agy)for(const lanes of groups.values())lanes.sort((a,b)=>(a.period_seconds??Infinity)-(b.period_seconds??Infinity))
+  return groups
+}
+
+function MenuMeter({w,row,menu}:{w:Lane,row:Row,menu:MenuProps}) {
+  const {tools,settings,now}=menu, t=tools.t
+  const state=quotaPaceState(w,row.status,now)
+  const remaining=settings[settings.style]==='remaining'
+  const orient=(v:number|null)=>v===null?null:remaining?100-roundPercent(v):roundPercent(v)
+  const used=w.unlimited?null:state.used, value=orient(used), marker=used===null?null:orient(state.allowance)
+  const text=w.unlimited?t('protocol.value.unlimited'):value===null?'—':statusPercent(value,tools)
+  const label=statusWindowLabel(w,tools)
+  const short=w.id?.startsWith('weekly_scoped_')?label:w.period_seconds===FIVE_HOURS?t('menu.session'):
+    w.period_seconds===SEVEN_DAYS?t('menu.week'):label
+  const end=state.resetAt, reset=end===null?null:new Date(end)
+  const eta=end===null?'—':end<=now?t('menu.pending'):compactDuration((end-now)/1000,tools)
+  const exact=reset?tools.statusDateTime.format(reset):t('statusBar.resetUnknown')
+  const resetLabel=!reset?exact:w.rolling?t('menu.next')+': '+exact:t('menu.resetTitle',exact)
+  const diff=marker===null?null:roundPercent(used!)-state.allowance!
+  const pace=diff===null?'':diff===0?t('menu.onPace'):t(diff>0?'menu.over':'menu.under',tools.number.format(Math.abs(diff)))
+  const aria=[label,value===null?text:t(remaining?'gauges.remaining':'statusBar.used',text),resetLabel,pace].filter(Boolean).join(' · ')
+  const orbit=settings.popup==='orbit' && value!==null
+  return <details className="pl-status-window" data-full={used===100||undefined} data-orbit={orbit||undefined}>
+    <summary title={aria} aria-label={aria}>
+      <span className="pl-lane-name">{short}</span>
+      {value!==null && <span className="pl-pace-track" role="meter" aria-label={aria} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value}>
+        {orbit?<svg className="pl-orbit" viewBox="0 0 54 54" aria-hidden="true">
+          <g fill="none" strokeWidth={4} transform="rotate(-90 27 27)">
+            <circle cx={27} cy={27} r={23} stroke="var(--pl-track)"/>
+            <circle cx={27} cy={27} r={23} pathLength={100} strokeDasharray={`${value} 100`} stroke="var(--pl-ink)"/>
+            {marker!==null&&<path data-marker={marker} d="M45 27H53" stroke="currentColor" strokeWidth={2} transform={`rotate(${marker*3.6} 27 27)`}/>}
+          </g>
+        </svg>:<span className="pl-line"><span><i style={{width:value+'%'}}/></span>
+          {marker!==null&&<b data-marker={marker} style={{left:marker+'%'}}/>}</span>}
+      </span>}
+      <b className="pl-reading-value">{text}</b><span className="pl-menu-eta">{eta}</span>
+    </summary>
+    <div className="pl-expanded"><strong>{label}</strong>{' · '}{timedLabel(w,tools)}
+      {reset&&<time dateTime={reset.toISOString()}>{exact}</time>}
+      {marker!==null&&<div>{t('usage.elapsed',statusPercent(state.allowance!,tools))} · {pace}</div>}
+    </div>
+  </details>
+}
+
+function MenuAccount({row,menu}:{row:Row,menu:MenuProps}) {
+  const {ctx,tools,now}=menu, t=tools.t
+  const groups=popupGroups(row,tools), age=effectiveProviderAge(row,now)
+  const freshness=row.status==='stale'?t('statusBar.freshness.stale'):row.status==='ok'?t('statusBar.freshness.fresh'):t('gauges.unknown')
+  const identity=[row.alias,row.active?t('gauges.activeAccount'):row.fallback?t('gauges.default'):'',row.plan].filter(Boolean).join(' · ')
+  return <section className="pl-account-detail">
+    {identity&&<div className="pl-menu-identity">{identity}</div>}
+    <div className="pl-status-window-list">{Array.from(groups,([group,lanes])=><div key={group} className="pl-pool">
+      {group&&<h4>{group}</h4>}
+      <div className="pl-meters">{lanes.map((w,i)=><MenuMeter key={w.id+':'+i} row={row} w={w} menu={menu}/>)}</div>
+    </div>)}</div>
+    <MenuFacts provider={row} ctx={ctx} tools={tools}/>
+    {Boolean(row.problem||row.error)&&<p className="pl-menu-problem">{localizedError(row.problem,row.error,tools)}</p>}
+    <div className="pl-status-freshness" data-state={row.status}>{freshness}
+      {age!=null&&row.status!=='unavailable'&&' · '+t(row.status==='stale'?'statusBar.cachedAgo':'statusBar.checkedAgo',compactDuration(age,tools))}
+    </div>
+  </section>
+}
+
+export function GaugeMenu(menu:MenuProps){
+  const {tools,settings,provider:p,query,now,profile,connection}=menu, t=tools.t
+  const rows=p.members||[p], direction=t(settings[settings.style]==='used'?'gauges.used':'gauges.remainingLabel')
+  const hasWindows=rows.some(r=>r.windows?.length)
+  const wait=Math.max(0,...rows.map(row=>(Date.parse(row.next_refresh_at||'')-now)/1000||0))
+  const disabled=query.isFetching||wait>0
+  const action=query.isFetching?t('action.refreshing'):wait>0?t('statusBar.refreshEligible',compactDuration(wait,tools)):t('action.refresh')
+  const key='statusBar.provider.'+p.id, heading=t(key)===key?p.name:t(key)
+  return <div className="pl-gauge-menu" data-popup={settings.popup}>
+    <div className="pl-menu-head"><ProviderMark id={p.id}/><h3>{heading}</h3>
+      {hasWindows&&settings.popup!=='ledger'&&<span title={t('menu.timeMarker')}>{direction}</span>}</div>
+    {settings.popup==='ledger'&&hasWindows&&<div className="pl-menu-columns" aria-hidden="true">
+      <span>{t('menu.window')}</span><span title={t('menu.timeMarker')}>{direction}</span><span>{t('menu.reset')}</span></div>}
+    {rows.map(row=><MenuAccount key={row.account_key||row.id} row={row} menu={menu}/>)}
+    <div className="pl-menu-foot" title={t('statusBar.provenance',profile,connection||'')}>
+      <button type="button" disabled={disabled} title={action} aria-label={action} onClick={()=>{if(!disabled)query.refetch()}}>
+        <Codicon name="refresh"/>{wait>0&&!query.isFetching?compactDuration(wait,tools):action}</button>
+      <button type="button" data-open-usage="" onClick={()=>host.navigate(PATH)}>{t('nav.usage')}<Codicon name="arrow-up-right"/></button>
+    </div>
+  </div>
 }

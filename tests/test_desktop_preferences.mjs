@@ -88,3 +88,18 @@ test('presentation survives stored bytes, master changes and scoped legacy migra
   assert.deepEqual(plain(prefs.selected),['zai','anthropic'])
   assert.deepEqual(plain(m.gaugeSettings(saved,'remote','p')),plain(defaults))
 })
+
+test('popup preference defaults to Ledger, validates input and stays independent of gauge style and scope',async()=>{
+  const m=await loadPlugin()
+  const prefs=(connection='local',profile='p')=>m.gaugeSettings(m.parseStatusBarPreference(plain(m.statusBarPreferenceAtom.get())),connection,profile)
+  assert.equal(prefs().popup,'ledger')
+  for(const popup of ['orbit','rails','ledger']){
+    m.setGaugeSettings('local','p',{popup})
+    m.setGaugeSettings('local','p',{style:'rings',rings:'used'})
+    assert.equal(prefs().popup,popup)
+    assert.equal(prefs('local','other').popup,'ledger')
+    assert.equal(prefs('remote').popup,'ledger')
+  }
+  m.setGaugeSettings('local','p',{popup:'bad'})
+  assert.equal(prefs().popup,'ledger')
+})

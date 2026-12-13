@@ -28,7 +28,7 @@ export const host = {
     profile: atom('angel'),
     connectionId: atom('local'),
     focusedSessionId: atom('session-1'),
-    model: atom('claude-opus-5-5')
+    model: atom(window.fixtureOptions?.model ?? 'claude-opus-5-5')
   },
   request: async (method, params) => {
     if (method === 'model.options') {
@@ -244,7 +244,9 @@ async function browserFixture(t, options = {}) {
     ? `<style>${HOST_CSS}#bar{width:${options.viewportWidth ?? 1300}px}#left-items>span{flex:none;width:${options.hostBar.leftWidth ?? 240}px}</style><div id="bar" data-slot="statusbar"><div id="left-items"><span>left items</span></div><div id="root" style="display:contents"></div></div>`
     : options.narrow
     ? `<style>#root{display:flex;width:${(options.viewportWidth ?? 420) - 8}px;justify-content:space-between}#status-gauges{display:flex;width:${options.slotWidth ?? 160}px;min-width:0;overflow-x:clip;height:20px}button{cursor:pointer}[data-fixture=popover],[data-fixture=popover-trigger]{display:contents}[data-fixture=popover-content]{display:none}</style><div id="root"></div>`
-    : '<div id="root"></div>')
+    // In Desktop the preview menu is portalled, not a 344px child of the preview strip.
+    : `<style>.pl-preview [data-fixture=popover],.pl-preview [data-fixture=popover-trigger]{display:contents}
+        .pl-preview [data-fixture=popover-content]{display:none}</style><div id="root"></div>`)
   await page.evaluate(options => { window.fixtureOptions = options }, options)
   await page.addScriptTag({ content: bundle.outputFiles[0].text })
   await page.clock.runFor(options.restError ? 5000 : 10)
@@ -619,4 +621,67 @@ test('Usage keeps missing, balance-only, scoped and rolling readings distinct; s
   await page.locator('[data-customize]').evaluate(el=>el.click())
   assert.ok(await fits())
   await page.evaluate(()=>fixture.unmount())
+})
+
+test('popup styles show both Antigravity pools without changing focused chip selection or quota requests',async t=>{
+  const id='antigravity-subscription-directsdk'
+  const windows=['Gemini Models','Claude and GPT models'].flatMap((group,i)=>['5h','weekly'].map((period,k)=>({
+    group,id:(i?'3p-':'gemini-')+period,period_seconds:k?604800:18000,used_percent:[[14,33],[72,48]][i][k],
+    reset_at:k?'2026-09-25T12:00:00Z':'2026-09-20T13:36:00Z'
+  })))
+  const page=await browserFixture(t,{initialAge:0,activeProvider:id,model:'gemini-pro',rows:[{id,name:'Gemini',status:'ok',age_seconds:0,windows,facts:[]}]})
+  const popup=page.locator('#status-gauges .pl-status-popover')
+  const chip=page.locator('#status-gauges [data-provider-chip]')
+  const click=selector=>page.locator(selector).first().evaluate(el=>el.click())
+  const pick=control=>click(`[data-gauge-control="${control}"]`)
+  assert.equal(await popup.locator('.pl-status-window').count(),4)
+  assert.equal(await popup.locator('[data-popup="ledger"]').count(),1)
+  assert.equal(await popup.locator('.pl-menu-columns span').last().isVisible(),true)
+  assert.match(await chip.innerText(),/33%/)
+  await click('[data-customize]')
+  for (const layout of ['rails','orbit','ledger']) {
+    await pick('popup.'+layout)
+    for(const style of ['bars','rings']) {
+      await pick('style.'+style)
+      for (const direction of ['remaining','used']) {
+        await pick(style+'.'+direction)
+        const values=direction==='used'?['14%','33%','72%','48%']:['86%','67%','28%','52%']
+        const menu=popup.locator(`[data-popup="${layout}"]`)
+        assert.deepEqual(await menu.locator('.pl-reading-value').allTextContents(),values)
+        assert.match(await menu.innerText(),/Gemini Models[\s\S]*Claude \/ GPT/)
+        assert.equal(await menu.locator('.pl-orbit').count(),layout==='orbit'?4:0)
+        assert.equal(await page.locator(`#page .pl-preview [data-popup="${layout}"]`).count(),1)
+        assert.equal(await menu.locator('[data-marker]').first().getAttribute('data-marker'),direction==='used'?'68':'32')
+      }
+    }
+  }
+  await click('#status-gauges .pl-status-window summary')
+  assert.match(await popup.locator('details[open]').innerText(),/68% elapsed/)
+  await page.evaluate(id=>fixture.switchSession('second',id,'anthropic/claude-opus'),id)
+  await page.clock.runFor(50)
+  assert.match(await chip.innerText(),/48%/)
+  assert.equal(await popup.locator('.pl-status-window').count(),4)
+  await click('#status-gauges [data-open-usage]')
+  assert.equal(await page.evaluate(()=>window.navigatedTo),'/provider-limits')
+  assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
+})
+
+test('pinned overflow preserves partial and extra Antigravity pools without inventing a secondary window',async t=>{
+  const id='antigravity-subscription-directsdk'
+  const rows=[{id:'anthropic',name:'Claude',status:'ok',age_seconds:1,facts:[],windows:[
+    {id:'seven_day',group:'Claude',period_seconds:604800,used_percent:20}]},
+    {id,name:'Gemini',status:'stale',age_seconds:95,facts:[],windows:[
+      {id:'gemini-weekly',group:'Gemini Models',period_seconds:604800,used_percent:31},
+      {id:'3p-5h',group:'Claude and GPT models',period_seconds:18000,used_percent:null},
+      {id:'argon',group:'Gemini 4 Argon',period_seconds:604800,used_percent:75}]}]
+  const page=await browserFixture(t,{initialAge:0,narrow:true,slotWidth:96,rows,surfaces:['status-gauges'],
+    gauges:{mode:'selected',selected:['anthropic',id],style:'rings',popup:'orbit'}})
+  await page.waitForSelector('.pl-more',{timeout:2000})
+  const popup=page.locator('.pl-status-popover>details').last()
+  await popup.locator(':scope>summary').evaluate(el=>el.click())
+  assert.equal(await popup.locator('[data-popup="orbit"]').count(),1)
+  assert.deepEqual(await popup.locator('.pl-pool h4').allTextContents(),['Gemini Models','Claude / GPT','Gemini 4 Argon'])
+  assert.deepEqual(await popup.locator('.pl-reading-value').allTextContents(),['69%','—','25%'])
+  assert.equal(await popup.locator('[data-marker]').count(),0)
+  assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
 })

@@ -24,15 +24,16 @@ if (output.emitSkipped || !js) {
 const runtime = /^import \{ (?:jsx as _jsx, jsxs as _jsxs|jsxs as _jsxs, jsx as _jsx) \} from "react\/jsx-runtime";\n/
 if (!runtime.test(js)) throw Error('Unexpected JSX runtime import')
 js = js.replace(runtime, '').replace(/\b_jsx\(/g,'h(').replace(/\b_jsxs\(/g,'jsxs(')
-js = js.replace(/^export function (UsageScreen|SessionLedger)\(/gm, 'function $1(')
+js = js.replace(/^export function (UsageScreen|SessionLedger|GaugeMenu)\(/gm, 'function $1(')
 if (/^(import|export) /m.test(js)) throw Error('Unexpected module dependency')
 const start = '// BEGIN generated Usage UI — edit src/usage.tsx and src/usage.css; npm run build'
 const end = '// END generated Usage UI'
 const host = read('desktop/plugin.js')
 if (host.split(start).length !== 2 || host.split(end).length !== 2) throw Error('Missing UI boundaries')
 const css = read('src/usage.css')
-if (css.includes('`') || css.includes('${')) throw Error('Unexpected CSS interpolation')
-const result = host.slice(0, host.indexOf(start)) + `${start}\nconst usageCSS = \`\n${css}\`\n${js}${end}` + host.slice(host.indexOf(end) + end.length)
+const menu = read('src/menu.css')
+if ([css,menu].some(style=>style.includes('`') || style.includes('${'))) throw Error('Unexpected CSS interpolation')
+const result = host.slice(0, host.indexOf(start)) + `${start}\nconst usageCSS = \`\n${css}\`\nconst menuCSS = \`\n${menu}\`\n${js}${end}` + host.slice(host.indexOf(end) + end.length)
 if (process.argv.includes('--check')) {
   if (host !== result) throw Error('Stale desktop/plugin.js; run npm run build')
 } else if (result !== host) writeFileSync(path('desktop/plugin.js'), result)

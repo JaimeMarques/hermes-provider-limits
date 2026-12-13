@@ -39,6 +39,7 @@ function cleanSettings(raw) {
   return {
     mode: raw?.mode === 'selected' ? 'selected' : 'active',
     style: raw?.style === 'rings' ? 'rings' : 'bars',
+    popup: ['rails','orbit'].includes(raw?.popup) ? raw.popup : 'ledger',
     bars: raw?.bars === 'remaining' ? 'remaining' : 'used',
     rings: raw?.rings === 'used' ? 'used' : 'remaining',
     selected: idList(raw?.selected),
@@ -382,8 +383,16 @@ export const LOCALES = {
       off:'Gauges hidden', clear:'Clear', selectAll:'Select all', providers:'Providers',
       elapsed:value=>`${value} elapsed`, barMetric:'Show on bars', ringMetric:'Show in rings'
     },
+    menu: {
+      pool:'Gemini Models', defaultPool:'Other models', session:'5 hours', week:'Weekly', window:'Window', reset:'Reset in',
+      pending:'Pending', next:'Next update', resetTitle:time=>`Resets ${time}`,
+      over:n=>`${n} percentage points over pace`, under:n=>`${n} percentage points under pace`,
+      onPace:'On pace', preview:'Click a gauge to preview its menu.',
+      timeMarker:'The notch shows elapsed time in Used and time left in Remaining.'
+    },
     gauges: {
-      enable: 'Show usage gauges', show:'Show', style:'Style', selected:'Selected providers',
+      popup:'Popup style', ledger:'Ledger', rails:'Rails', orbit:'Orbit',
+      enable: 'Show usage gauges', show:'Show', style:'Status bar style', selected:'Selected providers',
       activeAccount:'Active', keyLimit: value => `Key: ${value}`,
       bars:'Bars', rings:'Rings', used:'Used', remainingLabel:'Remaining', alias:'Short name',
       grouped:'Grouped', separate:'Separate', display:'Display', manage:(provider,count) => `${provider} accounts (${count})`,
@@ -943,13 +952,8 @@ export const STATUS_CSS = `
 .pl-more{position:absolute;top:0;height:100%;min-width:36px;font-size:11px;color:var(--ui-text-secondary)}
 .pl-more:hover{background:var(--chrome-action-hover)}
 .pl-status-popover{max-height:min(70vh,560px);overflow:auto;overflow-wrap:anywhere}
-.pl-status-popover summary{cursor:pointer;padding:6px 0}
-.pl-account-detail+.pl-account-detail{border-top:1px solid var(--ui-stroke-secondary);margin-top:14px;padding-top:14px}
-.pl-status-facts .pl-fact{display:flex;justify-content:space-between;gap:8px}.pl-status-facts dd{margin:0}
-
-.pl-status-resets{border-block:1px solid var(--ui-stroke-secondary);padding:10px 0;margin:16px 0 10px}.pl-status-resets .pl-fact{display:flex;justify-content:space-between;gap:14px}.pl-status-resets dt{margin:0;color:var(--ui-text-secondary)}.pl-status-resets dd{margin:0;font-weight:550;font-variant-numeric:tabular-nums}
 .pl-status-gauges{position:relative;display:flex;height:100%;align-items:stretch;min-width:5rem;max-width:100%;overflow-x:clip}.pl-status-chips{display:flex;flex:none;height:100%;align-items:stretch;gap:0.125rem}.pl-status-compact{display:none;position:absolute;inset:0 auto 0 0;align-items:center;height:100%;padding:0 0.375rem;font-size:0.6875rem;white-space:nowrap;color:var(--ui-text-tertiary)}.pl-status-gauges[data-crowded] .pl-status-chips{visibility:hidden}.pl-status-gauges[data-crowded] .pl-status-compact{display:inline-flex}@media(max-width:650px){.pl-status-chips{display:none}.pl-status-compact{display:inline-flex;position:static}}
-.pl-status-chip{display:inline-flex;flex:none;height:100%;align-items:center;gap:0.25rem;border-radius:0;padding:0 0.375rem;font-size:0.6875rem;white-space:nowrap;color:var(--ui-text-tertiary);transition-property:color,background-color;transition-duration:.15s}.pl-status-chip:hover{background-color:var(--chrome-action-hover);color:var(--color-foreground,var(--dt-foreground))}.pl-status-chip-value{color:color-mix(in srgb,var(--dt-muted-foreground,var(--ui-text-tertiary)) 80%,transparent)}.pl-status-popover{width:288px;max-width:calc(100vw - 24px);padding:12px;font-size:12px}.pl-status-popover-head{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:14px}.pl-status-popover-head h3{font-size:12px;font-weight:600;margin:0}.pl-status-popover-head span{color:var(--ui-text-tertiary);font-size:11px}.pl-status-window-list{display:grid;gap:14px}.pl-status-window{display:grid;gap:6px}.pl-status-window-head{display:flex;justify-content:space-between;gap:10px}.pl-status-window-head>:last-child{font-variant-numeric:tabular-nums}.pl-status-chip-value[data-level=caution]{color:var(--ui-yellow)}.pl-status-chip-value[data-level=warning]{color:var(--ui-orange)}.pl-status-chip-value[data-level=critical]{color:var(--ui-red)}.pl-status-chip-pace{color:var(--ui-text-quaternary);font-weight:400}.pl-pace-value{color:var(--ui-yellow);font-weight:500;margin-left:6px}.pl-pace-track{display:flex;height:7px;overflow:hidden;border-radius:4px;background:var(--ui-stroke-secondary)}.pl-pace-track i{height:100%}.pl-pace-track [data-segment=used]{background:var(--ui-text-secondary)}.pl-pace-track [data-segment=pace-room]{background:var(--ui-yellow)}.pl-pace-track [data-segment=over-pace]{background:var(--ui-orange)}.pl-status-reset,.pl-status-window time,.pl-status-freshness,.pl-status-provenance{color:var(--ui-text-tertiary);font-size:11px}.pl-status-window time{color:var(--ui-text-quaternary)}.pl-pace-legend{display:flex;gap:12px;margin:14px 0;color:var(--ui-text-tertiary);font-size:10px}.pl-pace-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px}.pl-pace-legend [data-legend=used]{background:var(--ui-text-secondary)}.pl-pace-legend [data-legend=paceRoom]{background:var(--ui-yellow)}.pl-pace-legend [data-legend=overPace]{background:var(--ui-orange)}.pl-status-freshness{margin-bottom:8px}.pl-status-provenance{margin-top:8px;color:var(--ui-text-quaternary);font-size:10px}
+.pl-status-chip{display:inline-flex;flex:none;height:100%;align-items:center;gap:0.25rem;border-radius:0;padding:0 0.375rem;font-size:0.6875rem;white-space:nowrap;color:var(--ui-text-tertiary);transition-property:color,background-color;transition-duration:.15s}.pl-status-chip:hover{background-color:var(--chrome-action-hover);color:var(--color-foreground,var(--dt-foreground))}.pl-status-chip-value{color:color-mix(in srgb,var(--dt-muted-foreground,var(--ui-text-tertiary)) 80%,transparent)}.pl-status-chip-value[data-level=caution]{color:var(--ui-yellow)}.pl-status-chip-value[data-level=warning]{color:var(--ui-orange)}.pl-status-chip-value[data-level=critical]{color:var(--ui-red)}.pl-status-chip-pace{color:var(--ui-text-quaternary);font-weight:400}
 `
 
 // The Claude Code login's usage reply hides the reset grants (cedar_ember
@@ -1372,42 +1376,7 @@ const statusWindowLabel = (window, tools, showGroup = false) => {
   return group && group !== '—' ? `${group} · ${base}` : base
 }
 
-function PaceBar({ state, label, tools }) {
-  const used = clampPercent(state.used ?? 0)
-  const segments = state.allowance === null ? { used, paceRoom: 0, overPace: 0, remaining: 100 - used } : paceSegments(used, state.allowance)
-  const usedText = statusPercent(used, tools)
-  const aria = state.allowance === null
-    ? tools.t('statusBar.usedAria', label, usedText)
-    : tools.t('statusBar.paceAria', label, usedText, statusPercent(state.allowance, tools))
-  return h('div', { className: 'pl-pace-track', role: 'progressbar', 'aria-label': aria,
-    'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': used,
-    children: Object.entries(segments).map(([name, width]) => width > 0 && h('i', {
-      'data-segment': name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`),
-      style: { width: `${width}%` }
-    }, name)) })
-}
 
-function StatusWindow({ window, provider, tools, now, showGroup = false }) {
-  const state = quotaPaceState(window, provider.status, now)
-  const label = statusWindowLabel(window, tools, showGroup)
-  const used = state.used === null ? null : roundPercent(state.used)
-  const usedText = used === null ? null : statusPercent(used, tools)
-  const resetText = state.resetAt === null ? tools.t('statusBar.resetUnknown')
-    : state.resetAt <= now ? tools.t('statusBar.resetPending')
-      : tools.t(window.rolling === true ? 'statusBar.nextRefreshIn' : 'statusBar.resetIn', compactDuration((state.resetAt - now) / 1000, tools))
-  return jsxs('section', { className: 'pl-status-window', children: [
-    jsxs('div', { className: 'pl-status-window-head', children: [
-      h('span', { children: label }),
-      used === null ? h('span', { children: tools.t('statusBar.unavailable') }) : jsxs('span', { children: [
-        provider.status === 'stale' ? tools.t('statusBar.lastKnownUsed', usedText) : tools.t('statusBar.used', usedText),
-        state.allowance !== null && h('b', { className: 'pl-pace-value', children: `[${statusPercent(state.allowance, tools)}]` })
-      ] })
-    ] }),
-    used !== null && h(PaceBar, { state, label, tools }),
-    h('div', { className: 'pl-status-reset', children: resetText }),
-    state.resetAt !== null && h('time', { dateTime: new Date(state.resetAt).toISOString(), children: tools.statusDateTime.format(new Date(state.resetAt)) })
-  ] })
-}
 
 
 function accountRows(provider, options, tools) {
@@ -1507,42 +1476,31 @@ function GaugeFace({ item, settings, tools }) {
   ]
 }
 
-function ProviderGauge({ item, common, hidden }) {
+function ProviderGauge({ item, common, hidden, preview = false }) {
   const { provider, tip } = item
   return h(Popover, { children: [
     h(PopoverTrigger, { asChild: true, children: h('button', {
-      type: 'button', 'aria-label': tip, title: tip, 'data-provider-chip': provider.id,
+      type: 'button', 'aria-label': tip, title: tip, 'data-provider-chip': preview ? undefined : provider.id, 'data-preview-chip': preview ? provider.id : undefined,
       'data-account': provider.account_key, 'data-overflowed': hidden || undefined,
       className: 'pl-status-chip inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground',
       children: GaugeFace({ item, ...common })
     }) }),
     h(PopoverContent, { side: 'top', align: 'end', 'aria-label': item.title, className: 'pl-status-popover',
-      children: (provider.members || [provider]).map(row => h(GaugeDetails, {
-        ...common, ...gaugeModel(row, common.model, common.settings, common.tools, common.now)
-      }, row.account_key || row.id)) })
+      children: h(GaugeMenu,{...common,provider}) })
   ] })
 }
-function GaugeDetails({ ctx, provider, query, profile, connection, tools, relevant, now, title }) {
-  const multipleGroups = new Set(relevant.map(item => item.group).filter(Boolean)).size > 1
-  const available = ['ok', 'stale'].includes(provider.status)
-  const nextRefresh = Date.parse(provider.next_refresh_at || '')
-  const cooldown = Number.isFinite(nextRefresh) ? Math.max(0, (nextRefresh - now) / 1000) : 0
-  const refreshDisabled = query.isFetching || cooldown > 0
-  const age = effectiveProviderAge(provider, now)
-  const baseFreshness = !available ? tools.t('gauges.unknown') : provider.status === 'stale'
-    ? `${tools.t('statusBar.freshness.stale')} · ${tools.t('statusBar.cachedAgo', compactDuration(age ?? 0, tools))}`
-    : `${tools.t('statusBar.freshness.fresh')} · ${tools.t('statusBar.checkedAgo', compactDuration(age ?? 0, tools))}`
-  const providerIssue = provider.problem || provider.error ? localizedError(provider.problem, provider.error, tools) : null
-  const freshness = providerIssue ? `${baseFreshness} · ${providerIssue}` : baseFreshness
-  const resetFact = ['ok', 'stale'].includes(provider.status) ? provider.facts?.find(fact =>
-    (fact.display?.label || legacyDescriptor(fact.label, 'factLabel'))?.code === 'fact.availableResets') : null
+
+// Keep reset links subject to the same host allowlist and handle legacy grants.
+function MenuFacts({ provider, tools, ctx }) {
+  const available = ['ok','stale'].includes(provider.status)
+  if (!available) return null
+  const facts = provider.facts || []
+  const resetFact = facts.find(f => (f.display?.label || legacyDescriptor(f.label, 'factLabel'))?.code === 'fact.availableResets')
   const resets = Number.isSafeInteger(resetFact?.value) && resetFact.value >= 0 ? resetFact.value : null
   const resetUrl = resetFact ? resetLinkUrl(resetFact) : null
-  return jsxs('section', { className: 'pl-account-detail', children: [
-      jsxs('div', { className: 'pl-status-popover-head', children: [h('h3', { children: title }), provider.plan && h('span', { children: provider.plan })] }),
-      provider.facts?.filter(f => !resetLinkUrl(f) && f.display?.label?.code !== 'fact.availableResets').map((fact, i) => h('dl', { className: 'pl-status-facts', children: h(Fact, { fact, tools }) }, i)),
-      h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now, showGroup: multipleGroups }, `${window.id}:${window.period_seconds}`)) }),
-      relevant.length > 0 && h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
+  return jsxs('div', {className:'pl-menu-facts',children:[
+    ...facts.filter(f => f !== resetFact && !resetLinkUrl(f)).map((fact,i) => h('dl',{className:'pl-status-facts',
+      children:h(Fact,{fact,tools})},i)),
       ['anthropic', 'openai-codex'].includes(provider.id) && (resetUrl
         ? h('div', { className: 'pl-status-resets', children: h(ResetLink, { url: resetUrl, ctx, tools }) })
         : h('dl', { className: 'pl-status-resets', children: h(Fact, {
@@ -1551,10 +1509,11 @@ function GaugeDetails({ ctx, provider, query, profile, connection, tools, releva
             ...(resets === null ? { value: { kind: 'message', code: 'value.notIndicated' } } : {})
           } }
         }) })),
-      h('div', { className: 'pl-status-freshness', children: freshness }),
-      h(Button, { variant: 'secondary', size: 'sm', disabled: refreshDisabled, onClick: () => { if (!refreshDisabled) query.refetch() }, children: query.isFetching ? tools.t('action.refreshing') : cooldown > 0 ? tools.t('statusBar.refreshEligible', compactDuration(cooldown, tools)) : tools.t('action.refresh') }),
-      h('div', { className: 'pl-status-provenance', children: tools.t('statusBar.provenance', profile, connection) })
-  ] })
+  ]})
+}
+
+function PreviewGauge({item,context}) {
+  return h(ProviderGauge,{preview:true,item,common:{...context,now:Date.now()}})
 }
 
 
@@ -1646,7 +1605,7 @@ export function StatusGaugeRoot({ ctx }) {
   const overflow = multi && hidden.length > 0
   return h('div', { className: 'pl-status-gauges', 'data-gauge-count': items.length,
     'data-multi': multi || undefined, 'data-crowded': !multi && hidden.length ? '' : undefined, ref: setRootNode, children: [
-    h('style', { children: STATUS_CSS }),
+    h('style', { children: STATUS_CSS + menuCSS }),
     !multi && h('button', { type: 'button', className: 'pl-status-compact',
       'aria-label': tools.t('command.open'), onClick: () => host.navigate(PATH), children: tools.t('nav.usage') }),
     h('div', { className: 'pl-status-chips', 'data-tight': fit.tight ? '' : undefined,
@@ -1658,9 +1617,7 @@ export function StatusGaugeRoot({ ctx }) {
         children: `+${tools.number.format(hidden.length)}` }) }),
       h(PopoverContent, { side: 'top', align: 'end', className: 'pl-status-popover', children: hidden.map(item =>
         jsxs('details', { children: [h('summary', { children: `${item.label} · ${item.value} ${item.marker}` }),
-          ...(item.provider.members || [item.provider]).map(p => h(GaugeDetails, {
-            ...common, ...gaugeModel(p, model, settings, tools, now)
-          }, p.account_key || p.id))] }, `${item.provider.id}:${item.provider.account_key || ''}`)) })
+          h(GaugeMenu,{...common,provider:item.provider})] }, `${item.provider.id}:${item.provider.account_key || ''}`)) })
     ] })
   ] })
 }
@@ -1720,8 +1677,10 @@ function StatusGaugeSettings({ connection, profile, tools, providers, preview })
       h(Switch,{checked:enabled,'aria-label':label,onCheckedChange:checked=>setStatusBarPreference(connection,profile,checked)})
     ]}),
     preview,
+    enabled && h('small',{className:'pl-gauge-note',children:tools.t('menu.preview')}),
     choice('mode', t('show'), ['active','selected'], settings.mode, mode => update({mode})),
     choice('style', t('style'), ['bars','rings'], settings.style, style => update({style})),
+    choice('popup', t('popup'), ['rails','orbit','ledger'], settings.popup, popup => update({popup})),
     choice(settings.style, tools.t(settings.style==='rings'?'usage.ringMetric':'usage.barMetric'), ['used','remaining'], settings[settings.style], value => update({[settings.style]:value})),
     settings.mode === 'selected' && jsxs('div', {className:'pl-pair pl-pickhead', children:[
       h('h2',{children:tools.t('usage.providers')}),
@@ -1868,6 +1827,68 @@ const usageCSS = `
  .pl-page .pl-dial{width:140px}.pl-page .pl-group+.pl-group{margin-top:12px}
 }
 `
+const menuCSS = `
+/* SDK popovers are portalled outside Usage. Scope tokens here, not on the page. */
+.pl-status-popover{width:344px;max-width:min(100%,calc(100vw - 24px));padding:12px 15px;font-size:12px;line-height:1.45;box-sizing:border-box;container-type:inline-size}
+.pl-status-popover summary{cursor:pointer}
+.pl-status-popover>details>summary{padding-block:8px}
+.pl-gauge-menu{--pl-muted:var(--ui-text-secondary);--pl-line:var(--ui-stroke-secondary);--pl-track:color-mix(in srgb,currentColor 15%,transparent);--pl-ink:var(--ui-accent,currentColor);font-variant-numeric:tabular-nums;color:var(--ui-text-primary,var(--dt-foreground));text-align:start;white-space:normal}
+.pl-menu-head,.pl-menu-foot,.pl-menu-foot button,.pl-gauge-menu .pl-fact,.pl-status-freshness,.pl-pool h4{display:flex;align-items:center;gap:7px}
+.pl-menu-head{padding-bottom:10px;border-bottom:1px solid var(--pl-line)}
+.pl-menu-head h3{margin:0;font-size:15px;font-weight:600}
+.pl-menu-head span,.pl-menu-foot button:last-child{margin-inline-start:auto}
+.pl-menu-head span,.pl-gauge-menu dt,.pl-menu-eta,.pl-menu-columns,.pl-expanded,.pl-status-freshness,.pl-menu-foot{color:var(--pl-muted)}
+.pl-menu-head .pl-brand{width:20px;height:20px;color:var(--pl-ink)}
+.pl-menu-head [data-brand=anthropic],.pl-pool:nth-child(even){--pl-ink:var(--ui-orange,currentColor)}
+.pl-menu-head [data-brand=openai-codex]{--pl-ink:var(--ui-green,currentColor)}
+.pl-account-detail+.pl-account-detail,.pl-pool+.pl-pool,.pl-menu-foot{border-top:1px solid var(--pl-line);margin-top:10px;padding-top:10px}
+.pl-status-window-list:not(:empty),.pl-menu-identity,.pl-menu-facts:not(:empty),.pl-status-freshness,.pl-menu-columns{margin-top:9px}
+.pl-menu-identity,.pl-pool h4{font-size:13px;font-weight:550}
+.pl-pool h4{margin:0 0 5px}
+.pl-pool h4:before,.pl-status-freshness:before{content:'';border-radius:50%;width:6px;height:6px;flex:none;background:var(--pl-ink)}
+.pl-status-freshness[data-state=ok]{--pl-ink:var(--ui-green,currentColor)}
+.pl-status-freshness:not([data-state=ok]){--pl-ink:var(--ui-orange,currentColor)}
+.pl-meters{display:grid;gap:5px}
+.pl-menu-columns,.pl-status-window summary{display:grid;grid-template-columns:minmax(56px,1.1fr) minmax(36px,1fr) minmax(46px,auto) minmax(67px,auto);gap:6px;align-items:center}
+.pl-menu-columns,.pl-status-freshness{font-size:11px}
+.pl-menu-columns span:nth-child(2){grid-column:2/4;text-align:end}
+.pl-menu-columns span:last-child,.pl-reading-value,.pl-menu-eta{text-align:end}
+.pl-status-window{min-width:0}
+.pl-status-window summary{min-height:24px;list-style:none;cursor:pointer;border-radius:4px}
+.pl-status-window summary::-webkit-details-marker{display:none}
+.pl-status-window summary:hover,.pl-status-window[open] summary,.pl-menu-foot button:enabled:hover{background:var(--chrome-action-hover)}
+.pl-status-window summary:focus-visible,.pl-menu-foot button:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.pl-status-window[data-full]{--pl-ink:var(--ui-red,currentColor)}
+.pl-reading-value{grid-column:3;font-size:14px;font-weight:580}
+.pl-gauge-menu .pl-pace-track{display:block;min-width:0;direction:ltr}
+.pl-line{display:block;height:5px;position:relative}
+.pl-line>span{display:block;height:100%;border-radius:2px;background:var(--pl-track)}
+.pl-line i{min-width:0;display:block;height:100%;border-radius:inherit;background:var(--pl-ink)}
+.pl-line b{position:absolute;top:-2px;bottom:-2px;width:2px;background:currentColor;transform:translateX(-50%);box-shadow:0 0 0 1px var(--dt-background,transparent)}
+.pl-expanded{padding:6px 0;line-height:1.6}
+.pl-expanded time{display:block}
+.pl-gauge-menu dl,.pl-gauge-menu dd,.pl-gauge-menu dt{margin:0}
+.pl-gauge-menu .pl-fact{justify-content:space-between;padding-block:2px}
+.pl-gauge-menu dd{font-weight:550;text-align:end}
+.pl-menu-foot{padding-top:6px;margin-bottom:-5px;justify-content:space-between;flex-wrap:wrap}
+.pl-menu-foot button{padding:5px;border-radius:5px;color:inherit;font:inherit;cursor:pointer}
+.pl-menu-foot button:disabled{cursor:default}
+.pl-gauge-menu[data-popup=rails] .pl-meters{gap:9px}
+.pl-gauge-menu[data-popup=rails] summary{grid-template-columns:1fr auto minmax(72px,auto);gap:5px 10px;padding-block:3px}
+.pl-gauge-menu[data-popup=rails] .pl-reading-value{grid-column:2;grid-row:1}
+.pl-gauge-menu[data-popup=rails] .pl-menu-eta{grid-column:3;grid-row:1}
+.pl-gauge-menu[data-popup=rails] .pl-pace-track{grid-column:1/-1;grid-row:2}
+.pl-gauge-menu[data-popup=rails] .pl-line{height:7px}
+.pl-gauge-menu[data-popup=rails] .pl-line>span{mask:repeating-linear-gradient(90deg,#000 0 calc(3.125% - 1px),transparent calc(3.125% - 1px) 3.125%)}
+.pl-gauge-menu[data-popup=orbit] .pl-meters{grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:10px}
+.pl-gauge-menu[data-popup=orbit] details:not([data-orbit]){grid-column:1/-1}
+.pl-status-window[data-orbit] summary{grid-template-columns:56px 1fr;grid-template-rows:1fr 1fr;gap:2px 6px}
+.pl-status-window[data-orbit] .pl-pace-track,.pl-status-window[data-orbit] .pl-reading-value{grid-column:1;grid-row:1/3;justify-self:center;font-size:12px}
+.pl-status-window[data-orbit] .pl-lane-name{grid-column:2;grid-row:1;align-self:end}
+.pl-status-window[data-orbit] .pl-menu-eta{grid-column:2;grid-row:2;align-self:start;text-align:start}
+.pl-orbit{width:54px;height:54px;display:block}
+@container(max-width:278px){.pl-menu-columns,.pl-status-window summary{grid-template-columns:1fr minmax(22px,.6fr) 40px 58px;gap:4px}.pl-reading-value{font-size:12px}.pl-menu-eta{font-size:11px}}
+`
 function reportRows(p, { settings, tools }) {
     const options = accountOptions(settings.accounts[p.id]);
     return accountRows(p, options, tools).map(row => row.account_key && p.accounts?.length === 1 && !options.aliases[row.account_key]
@@ -1996,7 +2017,7 @@ function Preview({ context: c }) {
     const { providers, settings, tools, active, model, enabled } = c;
     const items = enabled ? gaugeItems(providers, settings, active, settings.mode === 'active' ? model : '', tools, Date.now()) : [];
     return h("div", { className: "pl-preview", "aria-live": "polite", children: items.length === 0 ? tools.t(!enabled ? 'usage.off' : settings.mode === 'active' ? 'usage.noActive' : 'usage.empty') :
-            items.map(item => h("span", { className: "pl-status-chip", title: item.tip, children: h(GaugeFace, { item: item, tools: tools, settings: settings }) }, item.provider.id + ':' + (item.provider.account_key || ''))) });
+            items.map(item => h(PreviewGauge, { item: item, context: c }, item.provider.id + ':' + (item.provider.account_key || ''))) });
 }
 function UsageScreen(c) {
     const { tools, providers, busy, refresh } = c, { t } = tools;
@@ -2029,6 +2050,71 @@ function SessionLedger({ sessions, tools }) {
                 const models = [...new Set(s.models.map(m => modelName(m, tools)))];
                 return jsxs("details", { children: [jsxs("summary", { children: [h(Codicon, { name: "chevron-right" }), jsxs("span", { children: [untitled ? t('history.untitledSession') : s.title, h("small", { children: models.join(' · ') })] }), h("span", { className: "pl-relative", title: t('usage.relative'), "aria-hidden": "true", children: h("i", { style: { width: 100 * row.total_tokens / peak + '%' } }) }), h("b", { children: number.format(row.total_tokens) })] }), jsxs("div", { className: "pl-session-data", children: [jsxs("span", { children: [s.session_id, " \u00B7 ", s.source] }), h("span", { children: t('history.inputOutput', number.format(row.input_tokens + row.cache_read_tokens + row.cache_write_tokens), number.format(row.output_tokens)) }), jsxs("span", { children: [t('history.columns.calls'), ": ", number.format(row.api_call_count ?? row.calls ?? 0)] }), jsxs("span", { children: [t('history.columns.costUsd'), ": ", costText(row, tools)] }), jsxs("span", { title: t('history.creditsTooltip'), children: [t('history.columns.credits'), ": ", t('history.notRecorded')] })] }), h(ModelTable, { rows: s.models, tasks: true, tools: tools }), h("p", { className: "pl-note", children: t('history.footnotes') })] }, s.session_id);
             })] });
+}
+function popupGroups(p, tools) {
+    const groups = new Map();
+    if (p.status !== 'ok' && p.status !== 'stale')
+        return groups;
+    const agy = p.id === 'antigravity-subscription-directsdk';
+    const windows = agy ? p.windows || [] : selectProviderWindows(p).relevant;
+    const several = new Set(windows.map(w => w.group).filter(Boolean)).size > 1;
+    for (const w of windows) {
+        const label = displayText(w.display?.group, w.group, tools, 'group');
+        let group = several && label !== '—' ? label : '';
+        if (agy) {
+            if (/^3p-(5h|weekly)$/.test(w.id) || /^claude (and|\/) gpt( models)?$/i.test(w.group || ''))
+                group = tools.t('statusBar.antigravityThirdParty');
+            else if (/^gemini-(5h|weekly)$/.test(w.id))
+                group = tools.t('menu.pool');
+            else
+                group = label && label !== '—' ? label : tools.t('menu.defaultPool');
+        }
+        if (!groups.has(group))
+            groups.set(group, []);
+        groups.get(group).push(w);
+    }
+    if (agy)
+        for (const lanes of groups.values())
+            lanes.sort((a, b) => (a.period_seconds ?? Infinity) - (b.period_seconds ?? Infinity));
+    return groups;
+}
+function MenuMeter({ w, row, menu }) {
+    const { tools, settings, now } = menu, t = tools.t;
+    const state = quotaPaceState(w, row.status, now);
+    const remaining = settings[settings.style] === 'remaining';
+    const orient = (v) => v === null ? null : remaining ? 100 - roundPercent(v) : roundPercent(v);
+    const used = w.unlimited ? null : state.used, value = orient(used), marker = used === null ? null : orient(state.allowance);
+    const text = w.unlimited ? t('protocol.value.unlimited') : value === null ? '—' : statusPercent(value, tools);
+    const label = statusWindowLabel(w, tools);
+    const short = w.id?.startsWith('weekly_scoped_') ? label : w.period_seconds === FIVE_HOURS ? t('menu.session') :
+        w.period_seconds === SEVEN_DAYS ? t('menu.week') : label;
+    const end = state.resetAt, reset = end === null ? null : new Date(end);
+    const eta = end === null ? '—' : end <= now ? t('menu.pending') : compactDuration((end - now) / 1000, tools);
+    const exact = reset ? tools.statusDateTime.format(reset) : t('statusBar.resetUnknown');
+    const resetLabel = !reset ? exact : w.rolling ? t('menu.next') + ': ' + exact : t('menu.resetTitle', exact);
+    const diff = marker === null ? null : roundPercent(used) - state.allowance;
+    const pace = diff === null ? '' : diff === 0 ? t('menu.onPace') : t(diff > 0 ? 'menu.over' : 'menu.under', tools.number.format(Math.abs(diff)));
+    const aria = [label, value === null ? text : t(remaining ? 'gauges.remaining' : 'statusBar.used', text), resetLabel, pace].filter(Boolean).join(' · ');
+    const orbit = settings.popup === 'orbit' && value !== null;
+    return jsxs("details", { className: "pl-status-window", "data-full": used === 100 || undefined, "data-orbit": orbit || undefined, children: [jsxs("summary", { title: aria, "aria-label": aria, children: [h("span", { className: "pl-lane-name", children: short }), value !== null && h("span", { className: "pl-pace-track", role: "meter", "aria-label": aria, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": value, children: orbit ? h("svg", { className: "pl-orbit", viewBox: "0 0 54 54", "aria-hidden": "true", children: jsxs("g", { fill: "none", strokeWidth: 4, transform: "rotate(-90 27 27)", children: [h("circle", { cx: 27, cy: 27, r: 23, stroke: "var(--pl-track)" }), h("circle", { cx: 27, cy: 27, r: 23, pathLength: 100, strokeDasharray: `${value} 100`, stroke: "var(--pl-ink)" }), marker !== null && h("path", { "data-marker": marker, d: "M45 27H53", stroke: "currentColor", strokeWidth: 2, transform: `rotate(${marker * 3.6} 27 27)` })] }) }) : jsxs("span", { className: "pl-line", children: [h("span", { children: h("i", { style: { width: value + '%' } }) }), marker !== null && h("b", { "data-marker": marker, style: { left: marker + '%' } })] }) }), h("b", { className: "pl-reading-value", children: text }), h("span", { className: "pl-menu-eta", children: eta })] }), jsxs("div", { className: "pl-expanded", children: [h("strong", { children: label }), ' · ', timedLabel(w, tools), reset && h("time", { dateTime: reset.toISOString(), children: exact }), marker !== null && jsxs("div", { children: [t('usage.elapsed', statusPercent(state.allowance, tools)), " \u00B7 ", pace] })] })] });
+}
+function MenuAccount({ row, menu }) {
+    const { ctx, tools, now } = menu, t = tools.t;
+    const groups = popupGroups(row, tools), age = effectiveProviderAge(row, now);
+    const freshness = row.status === 'stale' ? t('statusBar.freshness.stale') : row.status === 'ok' ? t('statusBar.freshness.fresh') : t('gauges.unknown');
+    const identity = [row.alias, row.active ? t('gauges.activeAccount') : row.fallback ? t('gauges.default') : '', row.plan].filter(Boolean).join(' · ');
+    return jsxs("section", { className: "pl-account-detail", children: [identity && h("div", { className: "pl-menu-identity", children: identity }), h("div", { className: "pl-status-window-list", children: Array.from(groups, ([group, lanes]) => jsxs("div", { className: "pl-pool", children: [group && h("h4", { children: group }), h("div", { className: "pl-meters", children: lanes.map((w, i) => h(MenuMeter, { row: row, w: w, menu: menu }, w.id + ':' + i)) })] }, group)) }), h(MenuFacts, { provider: row, ctx: ctx, tools: tools }), Boolean(row.problem || row.error) && h("p", { className: "pl-menu-problem", children: localizedError(row.problem, row.error, tools) }), jsxs("div", { className: "pl-status-freshness", "data-state": row.status, children: [freshness, age != null && row.status !== 'unavailable' && ' · ' + t(row.status === 'stale' ? 'statusBar.cachedAgo' : 'statusBar.checkedAgo', compactDuration(age, tools))] })] });
+}
+function GaugeMenu(menu) {
+    const { tools, settings, provider: p, query, now, profile, connection } = menu, t = tools.t;
+    const rows = p.members || [p], direction = t(settings[settings.style] === 'used' ? 'gauges.used' : 'gauges.remainingLabel');
+    const hasWindows = rows.some(r => r.windows?.length);
+    const wait = Math.max(0, ...rows.map(row => (Date.parse(row.next_refresh_at || '') - now) / 1000 || 0));
+    const disabled = query.isFetching || wait > 0;
+    const action = query.isFetching ? t('action.refreshing') : wait > 0 ? t('statusBar.refreshEligible', compactDuration(wait, tools)) : t('action.refresh');
+    const key = 'statusBar.provider.' + p.id, heading = t(key) === key ? p.name : t(key);
+    return jsxs("div", { className: "pl-gauge-menu", "data-popup": settings.popup, children: [jsxs("div", { className: "pl-menu-head", children: [h(ProviderMark, { id: p.id }), h("h3", { children: heading }), hasWindows && settings.popup !== 'ledger' && h("span", { title: t('menu.timeMarker'), children: direction })] }), settings.popup === 'ledger' && hasWindows && jsxs("div", { className: "pl-menu-columns", "aria-hidden": "true", children: [h("span", { children: t('menu.window') }), h("span", { title: t('menu.timeMarker'), children: direction }), h("span", { children: t('menu.reset') })] }), rows.map(row => h(MenuAccount, { row: row, menu: menu }, row.account_key || row.id)), jsxs("div", { className: "pl-menu-foot", title: t('statusBar.provenance', profile, connection || ''), children: [jsxs("button", { type: "button", disabled: disabled, title: action, "aria-label": action, onClick: () => { if (!disabled)
+                            query.refetch(); }, children: [h(Codicon, { name: "refresh" }), wait > 0 && !query.isFetching ? compactDuration(wait, tools) : action] }), jsxs("button", { type: "button", "data-open-usage": "", onClick: () => host.navigate(PATH), children: [t('nav.usage'), h(Codicon, { name: "arrow-up-right" })] })] })] });
 }
 // END generated Usage UI
 
@@ -2063,9 +2149,9 @@ export function QuotaPage({ ctx }) {
     query.refetch()
     client.invalidateQueries({ queryKey: ['provider-limits-history', 2, connection, profile] })
   }
-  return [h('style',{children:CSS + STATUS_CSS + usageCSS},'styles'),h(UsageScreen, {
+  return [h('style',{children:CSS + STATUS_CSS + usageCSS + menuCSS},'styles'),h(UsageScreen, {
     profile, connection, ctx, tools, providers, settings, active, meta, notices,
-    enabled:statusBarEnabledForScope(preferences, connection, profile), busy:query.isFetching, refresh,
+    enabled:statusBarEnabledForScope(preferences, connection, profile), busy:query.isFetching, refresh, query,
     footer:t('page.footer', ...numberArguments(refreshSeconds,tools)),
     model:chatSelection?.model || host.state.model?.get?.() || '',
   }, preferenceScopeKey(connection,profile))]

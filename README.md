@@ -38,6 +38,13 @@ changing which mode opens first.
   remembers its own choice. The number and fill change together; a warning
   always reflects actual depletion. Brackets show elapsed time for Used and
   time remaining for Remaining. Open a gauge for windows, resets and freshness.
+- **Popup style** is independent of the status bar: choose **Ledger** (default,
+  one row per window), **Rails** (segmented bars), or **Orbit** (dials).
+  Click a preview gauge in Customize to try the same menu. It follows the current
+  bar or ring's Used/Remaining preference. The notch shows elapsed or remaining
+  time, respectively. Expand a window for exact local reset time and pace.
+  Antigravity shows all reported pools separately, including Gemini and Claude/GPT,
+  even when the active model selects just one for the status bar.
 - **Grouped** (default) shows one reading and a visible account count for
   multiple owned Claude or Codex logins. Open it to compare accounts. **Separate**
   shows individual short names. Set aliases, visibility and the preferred fallback
@@ -183,7 +190,7 @@ Schema v3 adds profile identity, semantic period durations, and bounded freshnes
 
 ## Development
 
-Edit the page in `src/usage.tsx` and `src/usage.css`. After `npm ci --include=dev`,
+Edit the page and menus in `src/usage.tsx`, `src/usage.css` and `src/menu.css`. After `npm ci --include=dev`,
 run `npm run build` and commit the updated `desktop/plugin.js` with its sources.
 Only the marked block is generated. The SDK adapter, English locale, shared
 readers and status contribution remain hand-written JavaScript outside it.
