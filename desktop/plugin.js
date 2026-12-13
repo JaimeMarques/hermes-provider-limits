@@ -951,6 +951,7 @@ export const STATUS_CSS = `
 .pl-status-chip[data-overflowed]{visibility:hidden;pointer-events:none}
 .pl-status-chip .pl-count{background:var(--ui-stroke-secondary);padding:1px 4px;border-radius:4px}
 .pl-credit-count{color:var(--theme-foreground,inherit);font-variant-numeric:tabular-nums}
+.dark .pl-credit-count{color:#ababab}
 .pl-status-chip small{font-size:10px}.pl-status-chip svg{flex:none}
 .pl-more{position:absolute;top:0;height:100%;min-width:36px;font-size:11px;color:var(--ui-text-secondary)}
 .pl-more:hover{background:var(--chrome-action-hover)}

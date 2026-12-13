@@ -208,7 +208,7 @@ test('removing the fallback and focus outline reproduces the original invisible 
   }
 })
 
-test('Codex count uses the standard foreground in light and dark across the pinned palettes', async () => {
+test('Codex count uses muted gray in dark mode and the theme foreground in light mode', async () => {
   const statusCSS = source.match(/export const STATUS_CSS = `([\s\S]*?)`\n/)[1]
   const browser = await chromium.launch()
   try {
@@ -231,7 +231,8 @@ test('Codex count uses the standard foreground in light and dark across the pinn
         return { fill, text:rgb(getComputedStyle(count).color), normal:rgb(getComputedStyle(document.documentElement).getPropertyValue('--theme-foreground')) }
       },entry.mode)
       const name = `${entry.name}/${entry.mode}`
-      assert.deepEqual(text,normal,`${name}: expected theme foreground`)
+      const expected = entry.mode === 'dark' ? [0xab, 0xab, 0xab] : normal
+      assert.deepEqual(text,expected,`${name}: unexpected credit color`)
       assert.ok(contrast(text,fill)>=4.5,`${name}: ${contrast(text,fill)}:1`)
     }
   } finally { await browser.close() }
