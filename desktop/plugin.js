@@ -400,6 +400,7 @@ export const LOCALES = {
       fallbackHint:'Default is shown when the active login is unknown or hidden. These settings do not switch accounts.',
       note:'Saved per connection and profile. Brackets show time elapsed for Used or time remaining for Remaining.',
       default: 'Default', active: 'Active chat', more: count => `${count} more readings`, account: (index, tag) => `#${index} · ${tag}`,
+      compactCredits: (value, count) => `${value} ${count === 1 ? 'Credit' : 'Credits'}`,
       creditLabel: 'Codex credits remaining', credits: value => `Codex credits remaining: ${value}`, exhausted: 'Limit reached',
       unknown: 'Unavailable', remaining: value => `${value} remaining`, timeLeft: value => `${value} time remaining`
     },
@@ -949,8 +950,7 @@ export const STATUS_CSS = `
 .pl-status-chips[data-tight] .pl-status-chip-bar{display:inline-block;transform:scaleX(.55);transform-origin:left;margin-right:-4ch}
 .pl-status-chip[data-overflowed]{visibility:hidden;pointer-events:none}
 .pl-status-chip .pl-count{background:var(--ui-stroke-secondary);padding:1px 4px;border-radius:4px}
-.pl-credit-count{color:#795608;font-variant-numeric:tabular-nums}
-.dark .pl-credit-count{color:#dfbc73}
+.pl-credit-count{color:var(--theme-foreground,inherit);font-variant-numeric:tabular-nums}
 .pl-status-chip small{font-size:10px}.pl-status-chip svg{flex:none}
 .pl-more{position:absolute;top:0;height:100%;min-width:36px;font-size:11px;color:var(--ui-text-secondary)}
 .pl-more:hover{background:var(--chrome-action-hover)}
@@ -990,6 +990,15 @@ function creditText(fact, tools) {
   if (value === null || value < 0) return null
   const whole = new Intl.NumberFormat(tools.locale, { maximumFractionDigits: 0, roundingMode: 'trunc' })
   return value > 0 && value < 1 ? `<${whole.format(1)}` : whole.format(fact.value)
+}
+
+// Only the compact gauge rounds; hover and details keep the exact whole count.
+function creditChip(fact, whole, tools) {
+  const count = numeric(fact.value)
+  const value = count >= 1000 && fact.display?.value?.code !== 'value.unlimited'
+    ? new Intl.NumberFormat(tools.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(fact.value)
+    : whole
+  return tools.t('gauges.compactCredits', value, Math.trunc(count))
 }
 
 function Fact({ fact, tools, inheritedUnitCode, inheritedUnit, inheritedCurrencyCode }) {
@@ -1422,7 +1431,7 @@ function gaugeModel(provider, model, settings, tools, now) {
   const other = provider.facts?.find(f => f.headline && numeric(f.value) !== null)
   const showCredits = balance !== null && (blocked || used === null)
   let headline = null
-  if (showCredits) headline = balance
+  if (showCredits) headline = creditChip(credit, balance, tools)
   else if (blocked) headline = tools.t('gauges.exhausted')
   else if (used === null && other) {
     const formatted = amount(other.value, other.unit, tools, other.unit_code, other.currency_code, other.decimal_places)

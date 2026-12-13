@@ -59,7 +59,8 @@ changing which mode opens first.
 - **Codex credits remaining** is a credit count, not a dollar amount or a
   reset inventory. Whole numbers truncate; positive fractions below one show
   `<1`. A fresh limit-reached signal puts the balance ahead of weekly usage.
-  The gauge shows just the count in gold. Hover or open it for the full label.
+  The gauge uses compact notation in the normal text color (`GPT 37.5K Credits`).
+  Hover or open it for the full whole-credit balance.
   It does not prove a particular request spent credits. When the Codex pool
   is empty, supported Hermes versions can still provide a direct ChatGPT
   login. This fallback checks the runtime against the stored login, uses only

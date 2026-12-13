@@ -686,16 +686,21 @@ test('watchActiveChatProvider follows focus switches, model changes, draft cache
   assert.equal(seen.at(-1), 'anthropic')
 })
 
-test('confirmed Codex limit prioritizes exact whole credits without treating a reset as money', async () => {
-  for (const [value, text] of [['42368.7921725000','42,368'], ['0.001','<1'], [0,'0'], ['9999999999999999.99','9,999,999,999,999,999']]) {
+test('Codex chips abbreviate thousands but preserve whole credits on hover and in details', async () => {
+  for (const [value, text, compact] of [
+    ['37525.99','37,525','37.5K Credits'], ['42368.7921725000','42,368','42.4K Credits'],
+    ['999.99','999','999 Credits'], ['0.001','<1','<1 Credits'], [0,'0','0 Credits'], [1,'1','1 Credit'],
+    ['9999999999999999.99','9,999,999,999,999,999','10,000T Credits']
+  ]) {
     const row = { ...quota.providers[1], limit_reached: true, facts: [{ unit_code:'codex_credit', value, display:{label:{kind:'message',code:'fact.additionalCredits'}} }] }
     const { state } = await loadPlugin(true, {data:{...quota, providers:[row]}}, {activeProvider:row.id, localize:true})
     const tree = state.contributions.find(item => item.area === 'status-right').render()
     const chip = walk(tree).find(n=>n.props?.['data-provider-chip'])
-    assert.deepEqual([...flattenText(chip)],['GPT',text])
+    assert.deepEqual([...flattenText(chip)],['GPT',compact])
     assert.ok(chip.props.title.includes('Codex credits remaining: '+text))
     assert.equal(chip.props['aria-label'],chip.props.title)
-    assert.equal(walk(chip).find(n=>n.props?.className==='pl-credit-count')?.props.children,text)
+    assert.equal(walk(chip).find(n=>n.props?.className==='pl-credit-count')?.props.children,compact)
+    assert.ok(flattenText(walk(tree).find(n=>n.type==='PopoverContent')).includes(text))
     assert.equal(walk(chip).some(n=>n.type==='svg'),false)
     assert.ok(flattenText(tree).includes('Codex credits remaining'))
     assert.ok(flattenText(state.contributions.find(item=>item.id==='page').render()).includes(text))
@@ -749,7 +754,7 @@ test('account aliases, grouped default, hidden active and separate gauges never 
   assert.doesNotMatch(text(render()),/\b123\b/)
   settings({mode:'separate'})
   assert.equal(chips().length,2)
-  assert.match(chips()[0],/Main.*123$/)
+  assert.match(chips()[0],/Main.*123 Credits$/)
   assert.match(chips()[1],/Work.*20%/)
   accounts[1].age_seconds=901
   assert.equal(chips().length,1)
