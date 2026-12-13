@@ -856,10 +856,7 @@ export const CSS = `
 .pl-picks{gap:12px;margin:12px 0}.pl-accounts{padding:8px 0;border-top:1px solid var(--ui-stroke-secondary)}
 .pl-accounts summary{cursor:pointer}.pl-acct{display:grid;grid-template-columns:auto auto minmax(52px,1fr) auto;align-items:center;gap:8px;margin:6px 0}
 .pl-acct input{min-width:0}.pl-options button,.pl-acct button[aria-pressed]{padding:5px 9px;border-radius:5px;color:var(--ui-text-secondary);font-size:12px}
-.pl-gauge-settings button[aria-pressed=true]{
-  background:var(--dt-primary-solid,var(--theme-foreground));
-  color:var(--dt-primary-solid-foreground,var(--theme-background-seed));
-}
+
 .pl-gauge-settings button:focus-visible,.pl-more:focus-visible{outline:2px solid var(--theme-foreground);outline-offset:1px}
 
 .pl-page{height:100%;overflow:auto;container-type:inline-size;color:var(--ui-text-primary);font:inherit;scrollbar-color:var(--ui-stroke-primary) transparent}
@@ -1431,6 +1428,8 @@ function gaugeModel(provider, model, settings, tools, now) {
   const used = state.used === null ? null : roundPercent(state.used)
   const other = provider.facts?.find(f => f.headline && numeric(f.value) !== null)
   const showCredits = balance !== null && (blocked || used === null)
+  const showBalance = showCredits || (!blocked && used === null && other?.unit === 'USD' &&
+    (provider.id === 'openrouter' || provider.id === 'venice'))
   let headline = null
   if (showCredits) headline = creditChip(credit, balance, tools)
   else if (blocked) headline = tools.t('gauges.exhausted')
@@ -1463,7 +1462,7 @@ function gaugeModel(provider, model, settings, tools, now) {
     provider.status === 'stale' && tools.t('statusBar.freshness.stale')].filter(Boolean).join(' · ')
   const windowTag = window?.period_seconds === FIVE_HOURS
     ? tools.t('duration.short', tools.number.format(5), 'hour', 5) : null
-  return { provider, title, label, value, marker, state, percent, pace, headline, showCredits, relevant, used, tip, windowTag }
+  return { provider, title, label, value, marker, state, percent, pace, headline, showBalance, relevant, used, tip, windowTag }
 }
 
 function GaugeFace({ item, settings, tools }) {
@@ -1480,7 +1479,7 @@ function GaugeFace({ item, settings, tools }) {
     !headline && item.windowTag && h('small', { children: item.windowTag }),
     provider.members && h('small', { className: 'pl-count', children: tools.number.format(provider.members.length) }),
     provider.fallback && h('small', { children: item.marker }),
-    item.showCredits ? h('span', { className:'pl-credit-count', children:value }) : headline || jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': state.level,
+    item.showBalance ? h('span', { className:'pl-credit-count', children:value }) : headline || jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': state.level,
       style: ring ? { color } : undefined, children: [
         !ring && h('span', { className: 'pl-status-chip-bar', children: compactQuotaBar(percent) }),
         !ring && ' ', h('span', { className: 'pl-status-chip-percent', children: value })
@@ -1630,7 +1629,7 @@ export function StatusGaugeRoot({ ctx }) {
         children: `+${tools.number.format(hidden.length)}` }) }),
       h(PopoverContent, { side: 'top', align: 'end', className: 'pl-status-popover', children: hidden.map(item =>
         jsxs('details', { children: [h('summary', { title:item.tip, 'aria-label':item.tip, children:[`${item.label} · `,
-            item.showCredits ? h('span',{className:'pl-credit-count',children:item.value}) : item.value,
+            item.showBalance ? h('span',{className:'pl-credit-count',children:item.value}) : item.value,
             item.marker && ` ${item.marker}`] }),
           h(GaugeMenu,{...common,provider:item.provider})] }, `${item.provider.id}:${item.provider.account_key || ''}`)) })
     ] })
@@ -1733,7 +1732,8 @@ const usageCSS = `
 .pl-page .pl-options{padding:3px;gap:2px;background:var(--pl-surface);border-radius:9px;max-width:100%;flex-wrap:wrap}
 .pl-page .pl-options button{color:var(--pl-muted);font-size:12px;padding:6px 11px;border-radius:6px;line-height:1.3;font-weight:520}
 .pl-page .pl-options button:hover{color:var(--ui-text-primary)}
-.pl-page :is(.pl-options,.pl-acct) button[aria-pressed=true]{background:var(--ui-text-primary);color:var(--ui-bg-primary,var(--theme-background-seed))}
+/* --ui-bg-primary is a translucent overlay. Invert the opaque theme pair instead. */
+.pl-page :is(.pl-options,.pl-acct) button[aria-pressed=true]{background:var(--theme-foreground,#e4e4e6);color:var(--theme-background-seed,#141414)}
 .pl-page .pl-brand{flex:none;color:var(--ui-text-primary)}
 .pl-page [data-brand="openai-codex"]{color:var(--ui-green)}.pl-page [data-brand="anthropic"]{color:var(--ui-orange,var(--ui-yellow))}
 .pl-page [data-brand="antigravity-subscription-directsdk"],.pl-page [data-brand="zai"]{color:var(--ui-accent)}

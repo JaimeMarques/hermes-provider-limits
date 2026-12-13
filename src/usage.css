@@ -17,7 +17,8 @@
 .pl-page .pl-options{padding:3px;gap:2px;background:var(--pl-surface);border-radius:9px;max-width:100%;flex-wrap:wrap}
 .pl-page .pl-options button{color:var(--pl-muted);font-size:12px;padding:6px 11px;border-radius:6px;line-height:1.3;font-weight:520}
 .pl-page .pl-options button:hover{color:var(--ui-text-primary)}
-.pl-page :is(.pl-options,.pl-acct) button[aria-pressed=true]{background:var(--ui-text-primary);color:var(--ui-bg-primary,var(--theme-background-seed))}
+/* --ui-bg-primary is a translucent overlay. Invert the opaque theme pair instead. */
+.pl-page :is(.pl-options,.pl-acct) button[aria-pressed=true]{background:var(--theme-foreground,#e4e4e6);color:var(--theme-background-seed,#141414)}
 .pl-page .pl-brand{flex:none;color:var(--ui-text-primary)}
 .pl-page [data-brand="openai-codex"]{color:var(--ui-green)}.pl-page [data-brand="anthropic"]{color:var(--ui-orange,var(--ui-yellow))}
 .pl-page [data-brand="antigravity-subscription-directsdk"],.pl-page [data-brand="zai"]{color:var(--ui-accent)}

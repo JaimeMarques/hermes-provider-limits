@@ -70,6 +70,10 @@ function documentFor(css, entry) {
 
 async function measure(tab, css, entry) {
   await tab.setContent(documentFor(css, entry))
+  return readContrast(tab)
+}
+
+function readContrast(tab) {
   return tab.evaluate(() => {
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
@@ -235,5 +239,36 @@ test('Codex count uses muted gray in dark mode and the theme foreground in light
       assert.deepEqual(text,expected,`${name}: unexpected credit color`)
       assert.ok(contrast(text,fill)>=4.5,`${name}: ${contrast(text,fill)}:1`)
     }
+  } finally { await browser.close() }
+})
+
+test('pressed Usage controls keep AA text and visible selection with translucent Desktop fills', async t => {
+  const usage = source.match(/const usageCSS = `([\s\S]*?)`\n/)[1]
+  const browser = await chromium.launch()
+  try {
+    const tab = await browser.newPage()
+    let worst = Infinity
+    for (const { entries } of fixture.releases) for (const entry of entries) {
+      // Desktop's bg-primary is a low-opacity overlay, not a text token.
+      const css = `${PLUGIN_CSS}\n${usage}\n.pl-page .surface{background:var(--ui-bg-quaternary)}:root{
+        --ui-text-primary:color-mix(in srgb,var(--theme-foreground) 94%,transparent);
+        --ui-bg-primary:color-mix(in srgb,var(--theme-foreground) 10%,transparent);
+        --ui-bg-quaternary:color-mix(in srgb,var(--theme-foreground) 4%,transparent);
+      }`
+      await tab.setContent(documentFor(css,entry))
+      for (const group of ['pl-options','pl-gauge-settings pl-options','pl-gauge-settings pl-acct']) {
+        await tab.evaluate(group => {
+          document.body.innerHTML = `<div class="pl-page"><div class="${group} surface">
+            <button id="hot" aria-pressed="true">Remaining</button><button id="plain" aria-pressed="false">Used</button></div></div>`
+        },group)
+        const { hot, plain } = await readContrast(tab)
+        const label = `${entry.name}/${entry.mode} ${group}`
+        const ratio = contrast(hot.foreground, hot.background)
+        assert.ok(ratio>=4.5,`${label} text ${ratio.toFixed(2)}:1`)
+        assert.ok(contrast(hot.background,plain.background)>=3,`${label} selection`)
+        worst = Math.min(worst,ratio)
+      }
+    }
+    t.diagnostic(`Minimum selected label contrast: ${worst.toFixed(2)}:1`)
   } finally { await browser.close() }
 })

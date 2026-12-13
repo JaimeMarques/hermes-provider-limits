@@ -688,6 +688,38 @@ test('pinned overflow preserves partial and extra Antigravity pools without inve
   assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
 })
 
+test('USD balances match GPT credit color without brightening provider names', async t => {
+  const rows = ['openai-codex','venice','openrouter'].map((id,i) => ({
+    id, name:id, status:'ok', age_seconds:0, limit_reached:i===0,
+    windows:i ? [] : [{id:'five_hour',period_seconds:18000,used_percent:100}],
+    facts: i ? [{headline:true,unit:'USD',value:i===1?7.75:14.57}] : [{unit_code:'codex_credit',value:'36805.75'}]
+  }))
+  const page = await browserFixture(t,{rows,gauges:{mode:'selected',selected:rows.map(r=>r.id)}})
+  await page.evaluate(()=>document.documentElement.classList.add('dark'))
+  await page.addStyleTag({content:`:root{--ui-text-tertiary:#888;--theme-foreground:#eee;--theme-background-seed:#151515;
+    --ui-bg-primary:rgba(238,238,238,.1);--ui-text-primary:rgba(238,238,238,.94)}
+    button.pl-status-chip{transition:none!important}`})
+  const checkSelected = async (selector, count) => {
+    const colors = await page.locator(selector+'[aria-pressed=true]').evaluateAll(buttons=>buttons.map(button=>{
+      const style = getComputedStyle(button)
+      return [style.color,style.backgroundColor]
+    }))
+    assert.deepEqual(colors,Array(count).fill(['rgb(21, 21, 21)','rgb(238, 238, 238)']))
+  }
+  await checkSelected('[data-direction]',1)
+  await page.locator('[data-customize]').evaluate(el=>el.click())
+  await checkSelected('.pl-options button',4)
+  for (const selector of ['[data-provider-chip]','[data-preview-chip]']) {
+    const result = await page.locator(selector).evaluateAll(nodes=>nodes.map(n=>{
+      const label=n.querySelector('.pl-status-chip-label')
+      const value=label.nextElementSibling
+      return [getComputedStyle(label).color,value?.textContent,value && getComputedStyle(value).color]
+    }))
+    const labelColor = selector==='[data-provider-chip]' ? 'rgb(136, 136, 136)' : 'rgba(238, 238, 238, 0.94)'
+    assert.deepEqual(result,['36.8K Credits','7.75 USD','14.57 USD'].map(value=>[labelColor,value,'rgb(171, 171, 171)']))
+  }
+})
+
 test('unavailable pins hide from the footer and preview, then return in order without changing picks',async t=>{
   const glm={id:'zai',name:'GLM',status:'unavailable',age_seconds:0,problem:{code:'provider.noCodingPlan'},windows:[],facts:[]}
   const other={id:'openrouter',name:'OpenRouter',status:'ok',age_seconds:0,windows:[],facts:[{headline:true,value:0,unit:'USD'}]}
