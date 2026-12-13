@@ -17,28 +17,43 @@ A unified [Hermes Desktop](https://hermes-agent.nousresearch.com/docs/user-guide
 
 Unknown values stay unknown. The plugin does not turn percentages into invented token ceilings, combine incompatible windows, or infer credits from tokens.
 
-## Active-chat status-bar gauge
+## Status bar and accounts
 
-The Desktop status bar displays one compact bar styled like Hermes's built-in
-context gauge for the provider selected in the **current chat**, updating
-automatically when you switch chats or change model/provider in the composer.
-You can toggle **Active chat provider** on or off per connection and profile
-from the Usage page; the Usage page remains available either way.
+Open **Usage → Status bar**. The master switch, presentation, selected providers
+and account settings are saved per connection and profile. Existing explicit
+on/off choices survive upgrades. Old provider picks are imported without
+changing which mode opens first.
 
-One status root and the Usage page share the same schema-v3 quota request and
-React Query cache. When the status bar is turned off or the current chat uses
-an unsupported provider or a provider without a live quota API (such as Google
-AI Ultra), no quota query runs while the Usage page is closed and the footer
-bar stays hidden. When Hermes is disconnected, the backend is unavailable, or
-the active provider has no working weekly quota, the footer bar also stays
-hidden rather than showing error text; diagnostics and local history remain
-available on the Usage page.
+- **Active chat** (default) follows the focused provider. **Selected providers**
+  keeps the checked providers in selection order, even when changing chats.
+  An unavailable pinned reading shows a dash. A small `+N` opens overflow details.
+- **Bars** default to used quota. **Rings** default to remaining. Each style
+  remembers its own choice. The number and fill change together; a warning
+  always reflects actual depletion. Brackets show elapsed time for Used and
+  time remaining for Remaining. Open a gauge for windows, resets and freshness.
+- **Grouped** (default) shows one reading and a visible account count for
+  multiple owned Claude or Codex logins. Open it to compare accounts. **Separate**
+  shows individual short names. Set aliases, visibility and the preferred fallback
+  in each provider's account settings. These are display choices, not routing.
+  The current Desktop chat API identifies the provider, not the login. Without a
+  confirmed account match the grouped gauge says **Default**, never **Active**.
+  If the default disappears, the first visible account in stable key order is
+  the fallback. Visibility controls the footer, not the Usage page or polling.
+- **Codex credits remaining** is a credit count, not a dollar amount or a
+  reset inventory. Whole numbers truncate; positive fractions below one show
+  `<1`. A fresh limit-reached signal puts the balance ahead of weekly usage.
+  It does not prove a particular request spent credits.
+- **Venice** reports USD, DIEM and bundled balances separately. **OpenRouter**
+  shows the account balance or, on a restricted key with a reported cap, its
+  separately labeled remaining key budget. **Copilot** shows capped request
+  snapshots. These readers use provider-specific scoped environment credentials
+  or an unambiguous saved key, not ambient GitHub CLI authentication.
 
-Compact chips show only the unambiguous overall weekly window. Clicking opens a
-native popover with used quota, pace when meaningful, reset time, freshness,
-profile provenance, and a cooldown-aware Refresh button. When the status-bar
-slot is too narrow (even in a wide window), it uses one **Usage** shortcut instead
-of clipping some provider chips; all quotas remain accessible on the Usage page.
+One status root and the Usage page share one schema-v3 query. The backend
+checks each eligible OAuth login separately, including cooling Codex accounts,
+without switching chat accounts. Polling stops when the page is closed and
+the footer is disabled or has no applicable selection. Local session history
+remains provider-level; the ledger does not establish which login paid for it.
 Claude's popover also shows the 5-hour and provider-confirmed model-scoped
 weekly limits, including Fable. Structured names are not merged by display slug;
 malformed scoped rows cannot suppress valid overall quota. The opaque `nimbus_quill` codename is not
@@ -117,8 +132,8 @@ Run **Rescan** in **Capabilities → Plugins** to refresh the Desktop half.
 - Outbound quota requests are HTTPS-only, restricted to exact provider hosts, size-limited, time-bounded, and forbidden from following redirects.
 - Error responses do not expose provider bodies, tokens, account identifiers, or emails.
 - Local history opens `state.db` read-only and selects accounting columns only; it does not read prompts or messages.
-- Cache and singleflight are process-local, isolated by profile and a server-side configuration/credential signature. The signature keys on configuration and login identity (pool row ids, sources and selection order; singleton presence and account ids), not on pool bookkeeping or token rotation, so Hermes's own auth-file writes do not discard cached quota or backoff. Provider request floors are 120 seconds for Codex and Antigravity, 300 seconds for Claude, and 180 seconds for Z.ai and DeepSeek; the UI checks the shared route every 60 seconds. Rate-limit backoff is capped at 300 seconds per identity; a Claude 429 also pauses every Claude identity for its `Retry-After` (default 300 seconds, at most one hour). Soft failures retain explicitly stale data for at most 900 seconds. Hard authentication/account failures revoke it.
-- OAuth selection follows Hermes pool strategy without implicit refresh. Only allowlisted Hermes-owned grants can refresh, at most once per request, proactively near expiry or after one 401. Borrowed Claude Code grants are rejected. An unsuccessful 401 recovery remains a hard failure. Hermes core owns pool seeding, grant persistence, and cross-process refresh locking; the plugin does not read vendor CLI credential files itself.
+- Cache and singleflight are process-local, isolated by profile and a server-side configuration/credential signature. The signature excludes routine pool counters; the backend additionally partitions cached readings by account and invalidates opaque grants on replacement. Provider request floors are 120 seconds for Codex and Antigravity, 300 seconds for Claude, and 180 seconds for Z.ai, DeepSeek, Copilot, OpenRouter and Venice; the UI checks the shared route every 60 seconds. Rate-limit backoff is capped at 300 seconds per identity; a Claude 429 also pauses every Claude identity for its `Retry-After` (default 300 seconds, at most one hour). Soft failures retain explicitly stale data for at most 900 seconds. Hard authentication/account failures revoke it.
+- Quota reads pin each eligible OAuth row, independent of inference pool rotation. Only allowlisted Hermes-owned grants can refresh, at most once per request, proactively near expiry or after one 401. Borrowed Claude Code grants are rejected. An unsuccessful 401 recovery remains a hard failure. Hermes core owns pool seeding, grant persistence, and cross-process refresh locking; the plugin does not read vendor CLI credential files itself.
 
 Third-party plugins execute inside Hermes. Review the source before enabling it.
 

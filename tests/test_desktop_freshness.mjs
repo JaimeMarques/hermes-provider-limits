@@ -89,7 +89,7 @@ const ctx = {
   registerMany: values => registrations.push(...values),
   onDispose: fn => disposers.push(fn),
   onEvent: host.onEvent,
-  storage: { get: () => ({ version: 2, scopes: { '["local","angel"]': { enabled: window.fixtureOptions?.enabled !== false } } }), set() {} },
+  storage: { get: () => ({ version: 2, scopes: { '["local","angel"]': { enabled: window.fixtureOptions?.enabled !== false, gauges: window.fixtureOptions?.gauges } } }), set() {} },
   rest: async url => {
     if (!url.startsWith('/quota?')) return { sessions: [], models: [], total_sessions: 0, totals: { total_tokens: 0 } }
     calls++
@@ -97,6 +97,13 @@ const ctx = {
     const ids = window.fixtureOptions?.providerIds ?? [window.fixtureOptions?.providerId ?? 'anthropic']
     return { schema_version: 3, profile: 'angel', profile_identity: { name: 'angel', id: 'b'.repeat(64) },
       refresh_seconds: 60, providers: ids.map(id => {
+        if (window.fixtureOptions.accounts && id === 'openai-codex') {
+          const accounts = ['a','b'].map((key,i) => ({id, name:'Codex', account_key:key.repeat(64),
+            age_seconds:0, status:'ok', limit_reached:!i,
+            facts:[{unit_code:'codex_credit',value:i?'22.99':'42368.79'}],
+            windows:[{group:'Codex',id:'weekly',period_seconds:604800,used_percent:i?12:47}]}))
+          return {...accounts[0],accounts}
+        }
         if (id === 'google-ai-ultra') {
           return { id, name: 'Google AI Ultra', status: 'unavailable', url: 'https://ai.dev/ultra',
             fetched_at: null, age_seconds: null, facts: [], windows: [],
@@ -507,4 +514,35 @@ test('disabled status bar makes zero quota requests while time advances', async 
   assert.equal(state.calls, 0)
   assert.equal(await page.locator('#status-gauges').innerText(), '')
   await page.evaluate(() => fixture.unmount())
+})
+
+test('selected pins compact and recover within the actual host slot with no extra requests', async t => {
+  const ids = ['openai-codex','anthropic','zai']
+  const page = await browserFixture(t,{ narrow:true, slotWidth:160, viewportWidth:900,
+    providerIds:ids, surfaces:['status-gauges'], gauges:{mode:'selected',selected:ids,style:'rings'} })
+  await page.waitForSelector('.pl-more',{timeout:2000})
+  assert.equal(await page.locator('.pl-more').innerText(),'+2')
+  await page.evaluate(()=>{document.querySelector('#status-gauges').style.width='720px'})
+  await page.waitForSelector('.pl-more',{state:'detached',timeout:2000})
+  assert.equal(await page.locator('[data-provider-chip]:visible').count(),3)
+  assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
+  await page.evaluate(()=>fixture.unmount())
+})
+
+test('two Codex accounts share the Usage query while style and account controls change',async t=>{
+  const id='openai-codex', a='a'.repeat(64), b='b'.repeat(64)
+  const page=await browserFixture(t,{providerId:id,accounts:true,gauges:{accounts:{[id]:{aliases:{[a]:'Main',[b]:'Work'},fallback:b}}}})
+  const chips=page.locator('[data-provider-chip]')
+  assert.match(await chips.first().innerText(),/Default[\s\S]*12%/)
+  assert.equal(await page.locator('.pl-account-detail').count(),2)
+  const click=key=>page.locator(`[data-gauge-control="${key}"]`).evaluate(el=>el.click())
+  await click('style.rings')
+  await click('openai-codex.separate')
+  await page.waitForFunction(()=>document.querySelectorAll('[data-provider-chip]').length===2,null,{timeout:2500})
+  assert.match(await chips.nth(0).innerText(),/Main[\s\S]*42,368 cr/)
+  assert.match(await chips.nth(1).innerText(),/Work[\s\S]*88%/)
+  await click('rings.used')
+  assert.match(await chips.nth(1).innerText(),/12%/)
+  assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
+  await page.evaluate(()=>fixture.unmount())
 })

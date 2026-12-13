@@ -228,7 +228,7 @@ test('renders one default-on active-chat status bar switch and updates shared pr
 
   assert.equal(switches.length, 1)
   assert.deepEqual(switches.map(node => node.props.checked), [true])
-  assert.deepEqual(switches.map(node => node.props['aria-label']), ['Active chat provider'])
+  assert.deepEqual(switches.map(node => node.props['aria-label']), ['Show usage gauges'])
 
   switches[0].props.onCheckedChange(false)
   assert.equal(mod.statusBarEnabledForScope(mod.statusBarPreferenceAtom.get(), 'connection-a', 'angel'), false)

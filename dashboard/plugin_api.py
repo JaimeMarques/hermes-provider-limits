@@ -62,6 +62,7 @@ ANTIGRAVITY_ALIASES = frozenset({
     ANTIGRAVITY_PROVIDER_ID, "antigravity", "agy", "antigravity-directsdk",
 })
 NAMES = {
+    'venice': 'Venice', 'copilot': 'GitHub Copilot', 'openrouter': 'OpenRouter',
     "openai-codex": "Codex",
     "anthropic": "Claude",
     ANTIGRAVITY_PROVIDER_ID: "Gemini · Antigravity",
@@ -70,6 +71,8 @@ NAMES = {
     "zai": "GLM · Z.ai",
 }
 LINKS = {
+    'venice':'https://venice.ai', 'copilot':'https://github.com/settings/copilot',
+    'openrouter':'https://openrouter.ai/settings/credits',
     "openai-codex": "https://chatgpt.com/codex/settings/usage",
     "anthropic": "https://claude.ai/settings/usage",
     ANTIGRAVITY_PROVIDER_ID: "https://antigravity.google",
@@ -264,14 +267,16 @@ def normalize_codex(payload):
             windows.append(window(f"{prefix}-{key}", label, group, percent=row.get("used_percent"),
                                   reset=row.get("reset_at"), period=label, period_seconds=seconds,
                                   label_display=period_display(seconds), group_display=group_display))
-    credits = payload.get("credits") or {}
-    if credits.get("unlimited"):
+    credits = payload.get("credits") if isinstance(payload.get("credits"), dict) else {}
+    balance = credits.get("balance")
+    if credits.get("unlimited") is True:
         facts.append(fact("Créditos adicionais", "Ilimitados",
                           label_display=display_message("fact.additionalCredits"),
-                          value_display=display_message("value.unlimited"), unit_code="api_credit"))
-    elif number(credits.get("balance")) is not None:
+                          value_display=display_message("value.unlimited"), unit_code="codex_credit"))
+    elif (number(balance) is not None and number(balance) >= 0 and
+          (not isinstance(balance, str) or re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", balance.strip()))):
         facts.append(fact("Créditos adicionais", credits["balance"],
-                          label_display=display_message("fact.additionalCredits"), unit_code="api_credit"))
+                          label_display=display_message("fact.additionalCredits"), unit_code="codex_credit"))
     resets = payload.get("rate_limit_reset_credits")
     count = reset_count(resets.get("available_count")) if isinstance(resets, dict) else None
     if count is not None:
@@ -281,7 +286,10 @@ def normalize_codex(payload):
     if number(spend.get("individual_limit")) is not None:
         facts.append(fact("Limite individual de despesa", spend["individual_limit"],
                           label_display=display_message("fact.individualSpendLimit")))
-    return {"windows": windows, "facts": facts, "plan": payload.get("plan_type"), "source": "chatgpt.com · wham/usage"}
+    limits = payload.get("rate_limit")
+    return {"windows": windows, "facts": facts, "plan": payload.get("plan_type"),
+            "limit_reached": isinstance(limits, dict) and limits.get("limit_reached") is True,
+            "source": "chatgpt.com · wham/usage"}
 
 
 def claude_reset_count(payload):
@@ -722,7 +730,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def get_json(url, headers):
     parsed = urllib.parse.urlsplit(url)
     allowed = {"chatgpt.com", "api.anthropic.com", "api.z.ai", "open.bigmodel.cn", "api.deepseekv4pro.com", "deepseekv4pro.com"}
-    if parsed.scheme != "https" or parsed.hostname not in allowed or parsed.port not in (None, 443):
+    billing = url in (*BILLING_ENDPOINTS.values(), 'https://openrouter.ai/api/v1/key')
+    if not billing and (parsed.scheme != "https" or parsed.hostname not in allowed or parsed.port not in (None, 443)):
         raise QuotaError("Endpoint de utilização não autorizado.",
                          code="security.endpointNotAllowed", retryable=False)
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": UA, **headers})
@@ -840,6 +849,91 @@ def enabled_custom_routes(cfg):
     return active
 
 
+BILLING_ENDPOINTS = {
+    'venice': 'https://api.venice.ai/api/v1/api_keys/rate_limits',
+    'openrouter': 'https://openrouter.ai/api/v1/credits',
+    'copilot': 'https://api.github.com/copilot_internal/user',
+}
+BILLING_ENV = {'venice': 'VENICE_API_KEY', 'openrouter': 'OPENROUTER_API_KEY',
+               'copilot': 'COPILOT_GITHUB_TOKEN'}
+
+
+def billing_token(kind):
+    # Only explicit provider credentials, never unrelated ambient GitHub CLI auth.
+    from agent.secret_scope import get_secret
+    from agent.credential_pool import read_credential_pool
+    raw = get_secret(BILLING_ENV[kind])
+    if raw:
+        return raw
+    keys = set()
+    for row in read_credential_pool(kind) or ():
+        if not isinstance(row, dict) or row.get('last_status') == 'dead':
+            continue
+        value = row.get('access_token')
+        if not isinstance(value, str) or not value or str(row.get('source')).startswith('env:'):
+            continue
+        if kind == 'copilot' and not value.startswith(('gho_', 'ghu_', 'ghp_', 'github_pat_')):
+            continue  # Do not submit an exchanged inference token as a GitHub token.
+        keys.add(value)
+    return next(iter(keys)) if len(keys) == 1 else None
+
+
+def fetch_billing(kind, token):
+    if not token:
+        raise QuotaError('Missing provider credential', code='credentials.missing', retryable=False)
+    headers = {'Authorization': ('token ' if kind == 'copilot' else 'Bearer ') + token}
+    endpoint = BILLING_ENDPOINTS[kind]
+    try:
+        payload = get_json(endpoint, headers)
+    except QuotaError as exc:
+        if kind != 'openrouter' or exc.status != 403:
+            raise
+        endpoint = 'https://openrouter.ai/api/v1/key'
+        payload = get_json(endpoint, headers)
+    data = payload.get('data') if isinstance(payload.get('data'), dict) else {}
+    facts, windows = [], []
+
+    def balance(label, value, unit):
+        if number(value) is not None:
+            facts.append({**fact(label, number(value)), 'unit': unit, 'headline': not facts})
+
+    if kind == 'venice':
+        amounts = data.get('balances')
+        if isinstance(amounts, dict):
+            for unit in ('USD', 'DIEM', 'BUNDLED_CREDITS'):
+                balance(unit, amounts.get(unit), 'credits' if unit == 'BUNDLED_CREDITS' else unit)
+    elif kind == 'openrouter':
+        if endpoint.endswith('/key'):
+            balance('Key limit remaining', data.get('limit_remaining'), 'USD')
+            if facts:
+                facts[0]['scope'] = 'key'
+        else:
+            total, usage = number(data.get('total_credits')), number(data.get('total_usage'))
+            if None not in (total, usage):
+                balance('Account balance', total - usage, 'USD')
+    else:
+        snapshots = payload.get('quota_snapshots')
+        for key, label in [('premium_interactions', 'Premium requests'), ('chat', 'Chat'),
+                           ('completions', 'Completions')]:
+            row = snapshots.get(key) if isinstance(snapshots, dict) else None
+            if not isinstance(row, dict) or row.get('unlimited'):
+                continue
+            cap, remaining = number(row.get('entitlement')), number(row.get('remaining'))
+            pct = number(row.get('percent_remaining'))
+            if cap is not None and cap <= 0:
+                continue
+            if pct is None and (cap is None or remaining is None):
+                continue
+            windows.append(window(key, label, 'Copilot', limit=cap, remaining=remaining,
+                                  percent=100-min(100, max(0, pct)) if pct is not None else None,
+                                  reset=row.get('reset_date_utc') or row.get('reset_date')
+                                  or payload.get('quota_reset_date_utc') or payload.get('quota_reset_date'),
+                                  unit='requests', unit_code='request'))
+    if not windows and not facts:
+        raise QuotaError('No measurable limits', code='provider.noLimits', retryable=False)
+    return {'facts': facts, 'windows': windows, 'source': endpoint}
+
+
 def discover():
     """Current profile's configured/enabled providers only; never scan other homes."""
     from hermes_constants import get_hermes_home
@@ -853,8 +947,9 @@ def discover():
     model = cfg.get("model") or {}
     main = model.get("provider") if isinstance(model, dict) else None
     envs = {"anthropic": ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"), "zai": ("ZAI_API_KEY", "Z_AI_API_KEY")}
+    envs.update({kind: (key,) for kind, key in BILLING_ENV.items()})
     result = []
-    for provider in ("openai-codex", "anthropic", ANTIGRAVITY_PROVIDER_ID, "google-ai-ultra", "zai"):
+    for provider in ("openai-codex", "anthropic", ANTIGRAVITY_PROVIDER_ID, "google-ai-ultra", "zai", *BILLING_ENV):
         pc, ac = configs.get(provider) or {}, auths.get(provider) or {}
         if not is_provider_enabled(pc) or not is_provider_enabled(ac):
             continue
@@ -889,6 +984,18 @@ def discover():
 
 def fetch_provider(provider):
     kind = provider["id"]
+
+    if kind in BILLING_ENDPOINTS:
+        token = provider['_billing'] if '_billing' in provider else billing_token(kind)
+        return fetch_billing(kind, token)
+
+    def owned(request):
+        if "_grant_error" in provider:
+            raise provider["_grant_error"]
+        if "_grant" in provider:
+            return _oauth_refresh.request_for_account(*provider["_grant"], request)
+        return request_with_owned_oauth(kind, request)
+
     if kind == "openai-codex":
         def fetch_codex(credential):
             headers = {"Authorization": f"Bearer {credential.token}", "User-Agent": "codex-cli"}
@@ -896,7 +1003,7 @@ def fetch_provider(provider):
                 headers["ChatGPT-Account-Id"] = credential.account_identity
             return normalize_codex(get_json("https://chatgpt.com/backend-api/wham/usage", headers))
 
-        return request_with_owned_oauth("openai-codex", fetch_codex)
+        return owned(fetch_codex)
     if kind == "anthropic":
         def fetch_claude(credential):
             headers = {"Authorization": f"Bearer {credential.token}", "anthropic-beta": "oauth-2025-04-20",
@@ -907,7 +1014,7 @@ def fetch_provider(provider):
             # at_wall probe (the 5-hour reset offer) runs at most hourly per
             # login, never during a provider 429 gate; its answer is reused.
             if claude_reset_count(payload) is None:
-                probe_key = (getattr(credential, "credential_id", None), getattr(credential, "source", None))
+                probe_key = (provider.get("_account_key"), getattr(credential, "credential_id", None), getattr(credential, "source", None))
                 probed_at = _clock()
                 claimed, juniper = _claude_probes.claim(
                     probe_key, probed_at, allowed=_quota_cache.provider_gate("anthropic") is None)
@@ -931,7 +1038,7 @@ def fetch_provider(provider):
                 result["_rate_limit_retry_after"] = retry_after
             return result
 
-        return request_with_owned_oauth("anthropic", fetch_claude)
+        return owned(fetch_claude)
     if kind == ANTIGRAVITY_PROVIDER_ID:
         return fetch_antigravity()
     if kind == "google-ai-ultra":
@@ -1207,6 +1314,52 @@ def cached_provider(provider, scope):
     return base
 
 
+def provider_snapshot(provider, scope):
+    """Return per-grant readings. Pool order is not evidence of a chat's active login."""
+    kind = provider['id']
+    if kind in BILLING_ENDPOINTS:
+        try:
+            token = billing_token(kind)
+        except Exception:
+            token = None
+        return cached_provider({**provider, '_billing': token}, (*scope, _digest(token)))
+    if kind not in _oauth_refresh.OWNED_SOURCES:
+        return cached_provider(provider, scope)
+    try:
+        pool = _oauth_refresh.load_pool(kind)
+        entries = [entry for entry in pool.entries()
+                   if entry.source in _oauth_refresh.OWNED_SOURCES[kind]
+                   and entry.auth_type == 'oauth' and entry.id]
+    except Exception:
+        entries = []
+    if not entries:
+        failure = _oauth_refresh.OAuthFailure('credentials.missing', hard=True)
+        return cached_provider({**provider, '_grant_error': failure}, (*scope, 'no-grant'))
+
+    accounts = []
+    # Serial per provider: respect the shared 429 gate, even within a single poll.
+    for entry in entries:
+        identity = _oauth_refresh._account_identity(kind, str(entry.access_token or ''))
+        key = _digest([scope[0], kind, entry.source, entry.id, identity])
+        pinned = {**provider, '_account_key': key}
+        try:
+            grant = _oauth_refresh._snapshot(entry, kind, time.time())
+            pinned['_grant'] = (pool, grant)
+        except _oauth_refresh.OAuthFailure as exc:
+            pinned['_grant_error'] = exc
+        # Row id survives rotation. Never reuse an opaque Claude token's cached
+        # data after replacement, or a live row's result after revocation.
+        generation = _digest([entry.access_token if not identity else identity,
+                              getattr(pinned.get('_grant_error'), 'code', None)])
+        row = cached_provider(pinned, (*scope, key, generation))
+        accounts.append({**row, 'account_key': key})
+    # Keep the v3 single-provider shape for older desktops. Prefer the host's
+    # eligible selection, but a cooling Codex row still has readable credits.
+    selected = _oauth_refresh.select_without_refresh(kind, entries) if len(entries) > 1 else None
+    index = next((i for i, entry in enumerate(entries) if selected and entry.id == selected.id), 0)
+    return {**accounts[index], 'accounts': accounts}
+
+
 @router.get("/quota")
 async def quota(profile: str | None = Query(default=None, max_length=100)):
     from hermes_cli.web_server_profiles import _config_profile_scope
@@ -1221,7 +1374,7 @@ async def quota(profile: str | None = Query(default=None, max_length=100)):
         try:
             providers = await asyncio.to_thread(discover)
             scope = (profile_identity["id"], await asyncio.to_thread(_signature, home))
-            rows = await asyncio.gather(*(asyncio.to_thread(cached_provider, p, scope) for p in providers))
+            rows = await asyncio.gather(*(asyncio.to_thread(provider_snapshot, p, scope) for p in providers))
         except QuotaError as exc:
             return {"schema_version": 3, "providers": [], "error": str(exc), "problem": exc.problem(),
                     "profile": profile_name, "profile_identity": profile_identity,
@@ -1233,7 +1386,7 @@ async def quota(profile: str | None = Query(default=None, max_length=100)):
 
 @router.get('/history')
 async def history(
-    provider: Literal['openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai'],
+    provider: Literal['openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai', 'venice', 'openrouter', 'copilot'],
     profile: str | None = Query(default=None, max_length=100),
     q: str = Query(default='', max_length=200),
     model: str = Query(default='', max_length=200),

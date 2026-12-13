@@ -779,3 +779,90 @@ def test_no_redirects_or_wrong_hosts():
         api.get_json('http://api.z.ai/usage', {})
     with pytest.raises(api.QuotaError):
         api.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://evil.test')
+
+
+def test_codex_credits_and_limit_state_are_independent_of_reset_inventory():
+    for balance in ['42368.7921725000', 123.75, 0, '0.001']:
+        data = api.normalize_codex({'credits': {'balance': balance}, 'rate_limit': {'limit_reached': True}})
+        assert data['limit_reached'] is True
+        assert data['facts'][0]['value'] == balance
+        assert data['facts'][0]['unit_code'] == 'codex_credit'
+    for bad in [[], ['bad'], {'balance': True}, {'balance': '-20'}, {'balance': 'NaN'}, {'balance': '1e999'}]:
+        data = api.normalize_codex({'credits': bad, 'rate_limit': {'allowed': False}})
+        assert not data['limit_reached'] and not data['facts']
+
+@pytest.mark.parametrize('kind,source', [('openai-codex','device_code'), ('anthropic','hermes_pkce')])
+def test_account_readings_stay_pinned_across_exhaustion_and_pool_changes(monkeypatch, kind, source):
+    from test_oauth_refresh import credential, synthetic_jwt
+    entries = [credential(kind, source=source, credential_id='private-row-'+str(i),
+                          token=synthetic_jwt('private-user-'+str(i), exp=9999999999),
+                          last_status='exhausted' if not i else None) for i in range(2)]
+    monkeypatch.setattr(api._oauth_refresh, 'load_pool', lambda _: SimpleNamespace(entries=lambda: list(entries)))
+    calls = []
+    def read(url, headers):
+        if 'at_wall' in url:
+            return {}
+        index = next(i for i, e in enumerate(entries) if headers['Authorization'] == 'Bearer '+e.access_token)
+        calls.append(index)
+        if kind == 'anthropic':
+            return {'seven_day': {'utilization': 25+index}}
+        return {'credits': {'balance': str(25+index)}, 'rate_limit': {'limit_reached': not index}}
+    monkeypatch.setattr(api, 'get_json', read)
+    def rows():
+        data = api.provider_snapshot({'id':kind}, ('scope','sig'))
+        assert 'private-' not in json.dumps(data)
+        return data['accounts']
+    first = rows()
+    assert len({x['account_key'] for x in first}) == 2
+    def reading(row):
+        return row['windows'][0]['used_percent'] if kind == 'anthropic' else int(row['facts'][0]['value'])
+    assert [reading(row) for row in first] == [25,26]
+    entries.reverse()
+    assert {x['account_key']:reading(x) for x in rows()} == {x['account_key']:reading(x) for x in first}
+    assert calls == [0,1]
+    entries.pop()
+    assert [reading(x) for x in rows()] == [26]
+    entries[0].last_status = 'dead'
+    assert not any(x['facts'] or x['windows'] for x in rows())
+
+@pytest.mark.parametrize('provider,path,payload,values', [
+    ('venice','https://api.venice.ai/api/v1/api_keys/rate_limits',
+     {'data':{'balances':{'USD':0,'DIEM':2.25,'BUNDLED_CREDITS':4}}}, [0,2.25,4]),
+    ('openrouter','https://openrouter.ai/api/v1/credits',
+     {'data':{'total_credits':'100.50','total_usage':25.75}},[74.75]),
+    ('copilot','https://api.github.com/copilot_internal/user',
+     {'quota_snapshots':{'premium_interactions':{'entitlement':300,'remaining':90},'chat':{'unlimited':True}}},[70]),
+])
+def test_billing_readers(monkeypatch,provider,path,payload,values):
+    monkeypatch.setattr(api,'billing_token',lambda p:'synthetic')
+    requests=[]
+    def read(url,headers):
+        requests.append(url)
+        return payload
+    monkeypatch.setattr(api,'get_json',read)
+    result=api.fetch_provider({'id':provider,'route':provider})
+    assert [f['value'] for f in result['facts']] + [w['used_percent'] for w in result['windows']] == values
+    assert requests == [path]
+    assert 'synthetic' not in json.dumps(result)
+    payload.clear()
+    with pytest.raises(api.QuotaError):
+        api.fetch_provider({'id':provider,'route':provider})
+
+
+def test_openrouter_restricted_key_is_not_an_account_balance(monkeypatch):
+    def restricted(url, headers):
+        if url.endswith('/credits'):
+            raise api.QuotaError('Denied',status=403)
+        assert url == 'https://openrouter.ai/api/v1/key'
+        return {'data': {'limit_remaining': 1.5}}
+    monkeypatch.setattr(api,'get_json',restricted)
+    result=api.fetch_billing('openrouter','synthetic')
+    assert result['facts'][0]['label']=='Key limit remaining'
+    assert result['facts'][0]['unit']=='USD'
+    assert result['facts'][0]['scope']=='key'
+
+
+def test_unlimited_credits_do_not_invent_a_zero():
+    result=api.normalize_codex({'credits':{'unlimited':True, 'balance':0}})
+    assert result['facts'][0]['display']['value']['code']=='value.unlimited'
+    assert result['facts'][0]['unit_code']=='codex_credit'

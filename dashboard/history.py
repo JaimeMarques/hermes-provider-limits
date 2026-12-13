@@ -18,10 +18,12 @@ COSTS = ('estimated_cost_usd', 'actual_cost_usd')
 ROUTE_FIELDS = ('model', 'billing_provider', 'billing_base_url', 'billing_mode', 'cost_status')
 SESSION_FIELDS = ('id', 'title', 'source', 'started_at', 'last_activity_at', 'parent_session_id') + ROUTE_FIELDS + COUNTERS + COSTS
 LEDGER_FIELDS = ('session_id', 'task', 'first_seen', 'last_seen') + ROUTE_FIELDS + COUNTERS + COSTS
-HOSTS = {'chatgpt.com': 'openai-codex', 'api.anthropic.com': 'anthropic',
+HOSTS = {'openrouter.ai': 'openrouter', 'api.venice.ai': 'venice', 'api.githubcopilot.com': 'copilot',
+         'chatgpt.com': 'openai-codex', 'api.anthropic.com': 'anthropic',
          'api.deepseekv4pro.com': 'deepseekv4pro', 'deepseekv4pro.com': 'deepseekv4pro',
          'api.z.ai': 'zai', 'open.bigmodel.cn': 'zai'}
-PROVIDERS = {'openai-codex': 'openai-codex', 'anthropic': 'anthropic', 'zai': 'zai', 'z-ai': 'zai',
+PROVIDERS = {'venice': 'venice', 'openrouter': 'openrouter', 'copilot': 'copilot', 'github-copilot': 'copilot',
+             'openai-codex': 'openai-codex', 'anthropic': 'anthropic', 'zai': 'zai', 'z-ai': 'zai',
              'google-ai-ultra': 'google-ai-ultra',
              'antigravity-subscription-directsdk': 'antigravity-subscription-directsdk',
              'antigravity': 'antigravity-subscription-directsdk',

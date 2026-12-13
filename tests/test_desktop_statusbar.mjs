@@ -61,7 +61,7 @@ async function loadPlugin(statusBarEnabled = true, queryResult = { data: quota, 
   const sdk = {
     ...components, atom, host,
     useValue: store => typeof store.get === 'function' ? store.get() : store === host.state.profile ? 'angel' : 'local',
-    useQuery: options => { state.queries.push(options); return queryResult },
+    useQuery: options => { state.queries.push(options); return options.queryKey?.[0] === 'provider-limits-history' ? { isPending: true } : queryResult },
     useQueryClient: () => ({ invalidateQueries() {}, getQueryData() { return null }, getQueryCache() { return { subscribe: () => () => {} } } }),
     usePluginI18n: () => (key, ...args) => localize ? translate(state.bundles, locale, key, ...args) : key,
     useI18n: () => ({ locale }),
@@ -153,7 +153,7 @@ test('disabled status bar renders null with one disabled shared query', async ()
 })
 
 test('unsupported, unresolved, or no-quota-API chat provider renders null with zero quota queries', async () => {
-  for (const activeProvider of [null, 'openrouter', 'ollama', 'gemini', 'google', 'google-ai-ultra', 'google_ai_ultra']) {
+  for (const activeProvider of [null, 'local-model', 'ollama', 'gemini', 'google', 'google-ai-ultra', 'google_ai_ultra']) {
     const { state } = await loadPlugin(true, undefined, { activeProvider })
     const status = state.contributions.find(item => item.area === 'status-right')
     assert.equal(status.render(), null)
@@ -354,8 +354,8 @@ test('Claude and GPT show one read-only reset fact below quotas; Z.ai never does
   }
 })
 
-test('provider without an unambiguous weekly window hides the footer bar', async () => {
-  for (const windows of [[], [{ id: 'five_hour', group: 'Claude', period_seconds: 18000, used_percent: 10 }], [
+test('provider without any unambiguous window hides the active footer bar', async () => {
+  for (const windows of [[], [
     { id: 'seven_day', group: 'Claude', period_seconds: 604800, used_percent: 20 },
     { id: 'seven_day', group: 'Claude', period_seconds: 604800, used_percent: 30 }
   ]]) {
@@ -684,4 +684,131 @@ test('watchActiveChatProvider follows focus switches, model changes, draft cache
   stop()
   emit({ type: 'session.info', session_id: 'sess-b', profile: 'angel', payload: { provider: 'zai' } })
   assert.equal(seen.at(-1), 'anthropic')
+})
+
+test('confirmed Codex limit prioritizes exact whole credits without treating a reset as money', async () => {
+  for (const [value, text] of [['42368.7921725000','42,368'], ['0.001','<1'], [0,'0'], ['9999999999999999.99','9,999,999,999,999,999']]) {
+    const row = { ...quota.providers[1], limit_reached: true, facts: [{ unit_code:'codex_credit', value, display:{label:{kind:'message',code:'fact.additionalCredits'}} }] }
+    const { state } = await loadPlugin(true, {data:{...quota, providers:[row]}}, {activeProvider:row.id, localize:true})
+    const tree = state.contributions.find(item => item.area === 'status-right').render()
+    const chip = walk(tree).find(n=>n.props?.['data-provider-chip'])
+    assert.ok(flattenText(chip).includes(text+' cr'))
+    assert.ok(flattenText(tree).includes('Codex credits remaining'))
+    assert.ok(flattenText(state.contributions.find(item=>item.id==='page').render()).includes(text))
+  }
+})
+
+test('selected gauges use a single observer, stable picks and independent ring/bar polarity', async()=>{
+  const {mod,state}=await loadPlugin(true, undefined,{activeProvider:null,localize:true})
+  const render=state.contributions.find(item=>item.area==='status-right').render
+  const set=delta=>mod.setGaugeSettings('local','angel',delta)
+  set({mode:'selected',selected:['anthropic','zai','venice'],style:'rings'})
+  const chips=()=>walk(render()).filter(n=>n.props?.['data-provider-chip'])
+  const rows=chips()
+  assert.deepEqual(rows.map(n=>n.props['data-provider-chip']),['anthropic','zai','venice'])
+  assert.equal(state.queries.length,1)
+  assert.equal(state.queries[0].enabled,true)
+  assert.match(text(rows[2]),/—/)
+  assert.match(text(rows[0]),/75%/)
+  assert.doesNotMatch(text(rows[0]),/left/)
+  assert.match(rows[0].props.title,/remaining/)
+  assert.equal(walk(rows[0]).find(n=>n.type==='circle' && n.props.pathLength)?.props.strokeDasharray,'75 100')
+  mod.activeChatProviderAtom.set({provider:'openai-codex'})
+  set({style:'bars'})
+  assert.match(text(chips()[0]),/25%/)
+  set({bars:'remaining',rings:'used'})
+  assert.match(text(chips()[0]),/75%/)
+  set({style:'rings'})
+  assert.match(text(chips()[0]),/25%/)
+  set({mode:'active'})
+  assert.deepEqual(chips().map(n=>n.props['data-provider-chip']),['openai-codex'])
+})
+
+test('account aliases, grouped default, hidden active and separate gauges never pool balances', async()=>{
+  const id='openai-codex'
+  const accounts=['aa','bb'].map((account_key,i)=>({...quota.providers[1],account_key,limit_reached:!i,
+    facts:[{unit_code:'codex_credit',value:i?'11':'123.99'}],windows:[{...weeklyWindow(id),used_percent:i?20:95}]}))
+  const row={...accounts[0],accounts}
+  const {state,mod}=await loadPlugin(true,{data:{...quota,providers:[row]}},{activeProvider:id,localize:true})
+  const render=state.contributions.find(item=>item.area==='status-right').render
+  const settings=delta=>mod.setGaugeSettings('local','angel',{accounts:{[id]:{aliases:{aa:'Main',bb:'Work'},fallback:'bb',...delta}}})
+  const chips=()=>walk(render()).filter(n=>n.props?.['data-provider-chip']).map(text)
+  settings({})
+  assert.equal(chips().length,1)
+  assert.match(chips()[0],/Default.*20%/)
+  assert.match(text(render()),/Main/)
+  assert.match(text(render()),/Work/)
+  row.active_account_key='aa'
+  assert.match(chips()[0],/123 cr/)
+  settings({hidden:['aa']})
+  assert.match(chips()[0],/Default.*20%/)
+  assert.doesNotMatch(text(render()),/123 cr/)
+  settings({mode:'separate'})
+  assert.equal(chips().length,2)
+  assert.match(chips()[0],/Main.*123 cr/)
+  assert.match(chips()[1],/Work.*20%/)
+  accounts[1].age_seconds=901
+  assert.match(chips()[1],/—/)
+  assert.match(chips()[0],/123 cr/)
+})
+
+test('Usage controls update independent account, display, and style preferences', async()=>{
+  const p=quota.providers[1], accounts=['alice','bob'].map(account_key=>({...p,account_key}))
+  const {mod,state}=await loadPlugin(true,{data:{...quota,providers:[{...p,accounts}]}},{localize:true,activeProvider:p.id})
+  const render=state.contributions.find(item=>item.id==='page').render
+  const control=id=>walk(render()).find(n=>n.props?.['data-gauge-control']===id)
+  const config=()=>mod.gaugeSettings(mod.statusBarPreferenceAtom.get(),'local','angel')
+  control('mode.selected').props.onClick()
+  control('provider.openai-codex').props.onCheckedChange(true)
+  control('style.rings').props.onClick()
+  control('rings.used').props.onClick()
+  control('openai-codex.separate').props.onClick()
+  control('alias.bob').props.onChange({target:{value:'Work'}})
+  control('fallback.bob').props.onClick()
+  control('visible.alice').props.onCheckedChange(false)
+  const opts=config().accounts[p.id]
+  assert.equal(opts.mode,'separate')
+  assert.equal(opts.aliases.bob,'Work')
+  assert.equal(opts.fallback,'bob')
+  assert.equal(opts.hidden[0],'alice')
+  assert.equal(config().rings,'used')
+  assert.equal(config().selected[0],p.id)
+  assert.match(text(render()),/Work/)
+})
+
+test('balances are not percentages, and monthly Copilot works without a weekly bucket',async()=>{
+  for(const [id,windows,facts,reading] of [
+    ['venice',[],[{value:2.25,unit:'DIEM',headline:true}],/2.25 DIEM/],
+    ['openrouter',[],[{value:74.75,unit:'USD',headline:true}],/74.75 USD/],
+    ['copilot',[{id:'premium_interactions',used_percent:70,label:'Premium requests'}],[],/70%/]
+  ]){
+    const data={...quota, providers:[{...provider(id,id),windows,facts}]}
+    const {state}=await loadPlugin(true,{data},{activeProvider:id,localize:true})
+    const chip=walk(state.contributions.find(item=>item.area==='status-right').render()).find(n=>n.props?.['data-provider-chip'])
+    assert.match(text(chip),reading)
+    if(!windows.length)assert.doesNotMatch(text(chip),/%/)
+  }
+})
+
+test('malformed or cross-provider child records are rejected before display', async()=>{
+  const {mod}=await loadPlugin(true)
+  const a={...quota.providers[1],account_key:'a'.repeat(64)}
+  for(const accounts of ['bad',[a,a],[{...a,id:'anthropic'}],[{...a,account_key:null}]]){
+    const data={...quota,providers:[{...quota.providers[1],accounts}]}
+    assert.throws(()=>mod.validateQuotaResponse(data,'angel'),/INVALID_RESPONSE/)
+  }
+})
+
+test('compact OpenRouter key caps are clearly labeled',async()=>{
+  const row={...provider('openrouter','OpenRouter'),windows:[],facts:[{headline:true,unit:'USD',scope:'key',value:1.5}]}
+  const {state}=await loadPlugin(true,{data:{...quota,providers:[row]}},{activeProvider:row.id,localize:true})
+  const chip=walk(state.contributions.find(item=>item.area==='status-right').render()).find(n=>n.props?.['data-provider-chip'])
+  assert.match(text(chip),/Key.*1.5 USD/)
+})
+
+test('active chat accepts an unambiguous short window without a weekly reading',async()=>{
+  const row={...provider('anthropic','Claude'),windows:[{id:'five_hour',group:'Claude',period_seconds:18000,used_percent:10}]}
+  const {state}=await loadPlugin(true,{data:{...quota,providers:[row]}},{localize:true})
+  const chip=walk(state.contributions.find(item=>item.area==='status-right').render()).find(n=>n.props?.['data-provider-chip'])
+  assert.match(text(chip),/10%/)
 })

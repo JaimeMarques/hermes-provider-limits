@@ -326,6 +326,8 @@ def test_read_only_selection_never_runs_codex_quota_probe(monkeypatch):
     pool = CredentialPool("openai-codex", [exhausted])
     monkeypatch.setattr(oauth, "load_pool", lambda _provider: pool)
     probes = []
+    monkeypatch.setattr(CredentialPool, '_refresh_pending_entries',
+                        lambda *_: probes.append('refresh'), raising=False)
     monkeypatch.setattr(
         CredentialPool,
         "_codex_quota_restored_upstream",

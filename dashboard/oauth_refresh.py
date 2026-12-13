@@ -59,6 +59,11 @@ def select_without_refresh(provider: str, entries):
             del entry
             return False
 
+        # Newer hosts enqueue a grant rotation even with _entry_needs_refresh
+        # disabled. A display lookup must never initiate a cooling-row probe.
+        def _codex_probe_needs_grant(self, entry) -> bool:
+            return False
+
         def _codex_quota_restored_upstream(self, entry) -> bool:
             del entry
             return False
@@ -285,6 +290,12 @@ def _refresh_owned(pool, credential: OwnedOAuth, now: float) -> OwnedOAuth:
 def request_with_owned_oauth(provider: str, request: Callable[[OwnedOAuth], dict],
                              *, now: Callable[[], float] = time.time) -> dict:
     pool, credential = _select_owned(provider, now())
+    return request_for_account(pool, credential, request, now=now)
+
+
+def request_for_account(pool, credential: OwnedOAuth, request: Callable[[OwnedOAuth], dict],
+                        *, now: Callable[[], float] = time.time) -> dict:
+    """Use the original validated snapshot, never reselect another pool row."""
     refreshed = False
     if credential.needs_refresh:
         credential = _refresh_owned(pool, credential, now())

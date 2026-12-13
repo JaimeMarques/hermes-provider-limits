@@ -7,10 +7,13 @@ const PATH = '/provider-limits'
 const ALL_MODELS = '__provider_limits_all_models__'
 const PREFS_VERSION = 2
 const PREFS_STORAGE_KEY = 'statusBarPreference.v2'
+const billingIds = ['venice', 'copilot', 'openrouter']
 export const SUPPORTED_PROVIDER_IDS = Object.freeze([
+  ...billingIds,
   'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai'
 ])
 const FOOTER_QUOTA_PROVIDER_IDS = Object.freeze([
+  ...billingIds,
   'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'deepseekv4pro', 'zai'
 ])
 export const DEFAULT_STATUS_BAR_ENABLED = true
@@ -20,17 +23,59 @@ let preferencesRegistration = null
 
 const preferenceScopeKey = (connection, profile) => JSON.stringify([connection, profile])
 
-export function parseStatusBarPreference(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.version !== PREFS_VERSION ||
-      !raw.scopes || typeof raw.scopes !== 'object' || Array.isArray(raw.scopes)) {
-    return { version: PREFS_VERSION, scopes: {} }
-  }
+const validId = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_.-]{0,99}$/.test(value)
+const safeAlias = value => typeof value === 'string' ? value.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 12) : ''
+const idList = ids => Array.isArray(ids) ? [...new Set(ids.filter(validId))] : []
+function accountOptions(raw) {
   return {
-    version: PREFS_VERSION,
-    scopes: Object.fromEntries(Object.entries(raw.scopes)
-      .filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value) && typeof value.enabled === 'boolean')
-      .map(([key, value]) => [key, { enabled: value.enabled }]))
+    mode: raw?.mode === 'separate' ? 'separate' : 'grouped',
+    hidden: idList(raw?.hidden),
+    fallback: validId(raw?.fallback) ? raw.fallback : null,
+    aliases: Object.fromEntries(Object.entries(raw?.aliases || {}).filter(([id]) => validId(id))
+      .map(([id, value]) => [id, safeAlias(value)]))
   }
+}
+function cleanSettings(raw) {
+  return {
+    mode: raw?.mode === 'selected' ? 'selected' : 'active',
+    style: raw?.style === 'rings' ? 'rings' : 'bars',
+    bars: raw?.bars === 'remaining' ? 'remaining' : 'used',
+    rings: raw?.rings === 'used' ? 'used' : 'remaining',
+    selected: idList(raw?.selected),
+    accounts: Object.fromEntries(Object.entries(raw?.accounts || {}).filter(([id]) => validId(id))
+      .map(([id, value]) => [id, accountOptions(value)]))
+  }
+}
+export function gaugeSettings(preferences, connection, profile) {
+  return cleanSettings(preferences?.scopes?.[preferenceScopeKey(connection, profile)]?.gauges)
+}
+export function setGaugeSettings(connection, profile, changes) {
+  const current = statusBarPreferenceAtom.get()
+  const enabled = statusBarEnabledForScope(current, connection, profile)
+  const next = updateStatusBarPreference(current, connection, profile, enabled)
+  next.scopes[preferenceScopeKey(connection, profile)].gauges = cleanSettings({
+    ...gaugeSettings(current, connection, profile), ...changes
+  })
+  statusBarPreferenceAtom.set(next)
+  preferencesRegistration?.storage?.set(PREFS_STORAGE_KEY, next)
+}
+
+export function parseStatusBarPreference(raw, legacy) {
+  const scopes = {}
+  if (raw?.version === PREFS_VERSION && !Array.isArray(raw.scopes)) {
+    for (const [key, value] of Object.entries(raw.scopes || {})) {
+      if (!key.startsWith('[') || typeof value?.enabled !== 'boolean') continue
+      scopes[key] = { enabled: value.enabled, ...(value.gauges ? { gauges: cleanSettings(value.gauges) } : {}) }
+    }
+  }
+  if (legacy?.version === 1) {
+    for (const [key, row] of Object.entries(legacy.scopes || {})) {
+      if (!key.startsWith('[') || scopes[key]?.gauges) continue
+      const selected = ['anthropic', 'openai-codex', 'zai'].filter(id => row?.[id] === true)
+      if (selected.length) scopes[key] = { enabled: scopes[key]?.enabled ?? true, gauges: cleanSettings({ selected }) }
+    }
+  }
+  return { version: PREFS_VERSION, scopes }
 }
 
 export function statusBarEnabledForScope(preferences, connection, profile) {
@@ -43,7 +88,7 @@ export function updateStatusBarPreference(preferences, connection, profile, enab
   const key = preferenceScopeKey(connection, profile)
   return {
     version: PREFS_VERSION,
-    scopes: { ...parsed.scopes, [key]: { enabled: enabled === true } }
+    scopes: { ...parsed.scopes, [key]: { ...parsed.scopes[key], enabled: enabled === true } }
   }
 }
 
@@ -54,6 +99,7 @@ export function setStatusBarPreference(connection, profile, enabled) {
 }
 
 const SESSION_PROVIDER_ALIASES = Object.freeze({
+  venice: 'venice', openrouter: 'openrouter', copilot: 'copilot', 'github-copilot': 'copilot',
   'openai-codex': 'openai-codex',
   codex: 'openai-codex',
   anthropic: 'anthropic',
@@ -74,6 +120,7 @@ const SESSION_PROVIDER_ALIASES = Object.freeze({
 })
 
 const SESSION_HOST_PROVIDERS = Object.freeze({
+  'api.venice.ai': 'venice', 'openrouter.ai': 'openrouter', 'api.githubcopilot.com': 'copilot',
   'chatgpt.com': 'openai-codex',
   'api.anthropic.com': 'anthropic',
   'api.deepseekv4pro.com': 'deepseekv4pro',
@@ -324,6 +371,17 @@ export const LOCALES = {
     nav: { usage: 'Usage' },
     command: { open: 'Open usage and limits' },
     action: { refresh: 'Refresh', refreshing: 'Refreshing…' },
+    gauges: {
+      enable: 'Show usage gauges', show:'Show', style:'Style', selected:'Selected providers',
+      activeAccount:'Active', keyLimit: value => `Key: ${value}`,
+      bars:'Bars', rings:'Rings', used:'Used', remainingLabel:'Remaining', alias:'Short name',
+      grouped:'Grouped', separate:'Separate', display:'Display', manage:(provider,count) => `${provider} accounts (${count})`,
+      fallbackHint:'Default is shown when the active login is unknown or hidden. These settings do not switch accounts.',
+      note:'Saved per connection and profile. Brackets show time elapsed for Used or time remaining for Remaining.',
+      default: 'Default', active: 'Active chat', more: count => `${count} more readings`, account: (index, tag) => `#${index} · ${tag}`,
+      creditLabel: 'Codex credits remaining', credits: value => `${value} cr`, exhausted: 'Limit reached',
+      unknown: 'Unavailable', remaining: value => `${value} remaining`, timeLeft: value => `${value} time remaining`
+    },
     statusBar: {
       title: 'Status bar',
       description: 'Show a compact quota bar in the bottom status bar for the provider selected in the current chat. Switches automatically when you change chats, models, or providers. Saved separately for each connection and profile.',
@@ -335,6 +393,7 @@ export const LOCALES = {
         'antigravity-subscription-directsdk': 'Gemini',
         'google-ai-ultra': 'Gemini Ultra',
         deepseekv4pro: 'DeepSeek',
+        venice:'Venice', copilot:'Copilot', openrouter:'OpenRouter',
         zai: 'GLM / Z.ai'
       },
       antigravityThirdParty: 'Claude / GPT',
@@ -717,6 +776,19 @@ export function validateQuotaResponse(data, profile) {
   if (!data || data.schema_version !== 3 || !Array.isArray(data.providers)) {
     throw new Error('INVALID_RESPONSE')
   }
+  for (const provider of data.providers) {
+    if (!provider || typeof provider !== 'object') throw new Error('INVALID_RESPONSE')
+    if (provider.accounts === undefined) continue
+    if (!Array.isArray(provider.accounts)) throw new Error('INVALID_RESPONSE')
+    const seen = new Set()
+    for (const row of provider.accounts) {
+      if (row?.id !== provider.id || typeof row?.account_key !== 'string' || !/^[a-f0-9]{64}$/.test(row.account_key) ||
+          seen.has(row.account_key) || !Array.isArray(row.windows) || !Array.isArray(row.facts)) {
+        throw new Error('INVALID_RESPONSE')
+      }
+      seen.add(row.account_key)
+    }
+  }
   const identity = data.profile_identity
   if (data.profile !== profile || identity?.name !== profile ||
       typeof identity.id !== 'string' || !/^[a-f0-9]{64}$/.test(identity.id)) {
@@ -756,6 +828,17 @@ export function quotaQueryOptions(ctx, connection, profile, enabled = true) {
 }
 
 export const CSS = `
+.pl-setting-line,.pl-picks,.pl-options,.pl-picks label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pl-setting-line{justify-content:space-between;margin:6px 0}.pl-options{gap:2px}
+.pl-picks{gap:12px;margin:12px 0}.pl-accounts{padding:8px 0;border-top:1px solid var(--ui-stroke-secondary)}
+.pl-accounts summary{cursor:pointer}.pl-acct{display:grid;grid-template-columns:auto auto minmax(52px,1fr) auto;align-items:center;gap:8px;margin:6px 0}
+.pl-acct input{min-width:0}.pl-options button,.pl-acct button[aria-pressed]{padding:5px 9px;border-radius:5px;color:var(--ui-text-secondary);font-size:12px}
+.pl-gauge-settings button[aria-pressed=true]{
+  background:var(--dt-primary-solid,var(--theme-foreground));
+  color:var(--dt-primary-solid-foreground,var(--theme-background-seed));
+}
+.pl-gauge-settings button:focus-visible,.pl-more:focus-visible{outline:2px solid var(--theme-foreground);outline-offset:1px}
+
 .pl-page{height:100%;overflow:auto;container-type:inline-size;color:var(--ui-text-primary);font:inherit;scrollbar-color:var(--ui-stroke-primary) transparent}
 .pl-content{padding:clamp(20px,4vw,48px);max-width:1160px;margin:0 auto}
 .pl-header{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:18px}
@@ -838,6 +921,20 @@ export const CSS = `
 `
 
 export const STATUS_CSS = `
+.pl-status-gauges[data-multi] .pl-status-chips{display:flex}
+.pl-status-chips[data-tight] .pl-status-chip{gap:3px;padding-inline:3px}
+.pl-status-chips[data-tight] .pl-status-chip-pace{display:none}
+.pl-status-chips[data-tight] .pl-status-chip-bar{display:inline-block;transform:scaleX(.55);transform-origin:left;margin-right:-4ch}
+.pl-status-chip[data-overflowed]{visibility:hidden;pointer-events:none}
+.pl-status-chip .pl-count{background:var(--ui-stroke-secondary);padding:1px 4px;border-radius:4px}
+.pl-status-chip small{font-size:10px}.pl-status-chip svg{flex:none}
+.pl-more{position:absolute;top:0;height:100%;min-width:36px;font-size:11px;color:var(--ui-text-secondary)}
+.pl-more:hover{background:var(--chrome-action-hover)}
+.pl-status-popover{max-height:min(70vh,560px);overflow:auto;overflow-wrap:anywhere}
+.pl-status-popover summary{cursor:pointer;padding:6px 0}
+.pl-account-detail+.pl-account-detail{border-top:1px solid var(--ui-stroke-secondary);margin-top:14px;padding-top:14px}
+.pl-status-facts .pl-fact{display:flex;justify-content:space-between;gap:8px}.pl-status-facts dd{margin:0}
+
 .pl-status-resets{border-block:1px solid var(--ui-stroke-secondary);padding:10px 0;margin:16px 0 10px}.pl-status-resets .pl-fact{display:flex;justify-content:space-between;gap:14px}.pl-status-resets dt{margin:0;color:var(--ui-text-secondary)}.pl-status-resets dd{margin:0;font-weight:550;font-variant-numeric:tabular-nums}
 .pl-status-gauges{position:relative;display:flex;height:100%;align-items:stretch;min-width:5rem;max-width:100%;overflow-x:clip}.pl-status-chips{display:flex;flex:none;height:100%;align-items:stretch;gap:0.125rem}.pl-status-compact{display:none;position:absolute;inset:0 auto 0 0;align-items:center;height:100%;padding:0 0.375rem;font-size:0.6875rem;white-space:nowrap;color:var(--ui-text-tertiary)}.pl-status-gauges[data-crowded] .pl-status-chips{visibility:hidden}.pl-status-gauges[data-crowded] .pl-status-compact{display:inline-flex}@media(max-width:650px){.pl-status-chips{display:none}.pl-status-compact{display:inline-flex;position:static}}
 .pl-status-chip{display:inline-flex;flex:none;height:100%;align-items:center;gap:0.25rem;border-radius:0;padding:0 0.375rem;font-size:0.6875rem;white-space:nowrap;color:var(--ui-text-tertiary);transition-property:color,background-color;transition-duration:.15s}.pl-status-chip:hover{background-color:var(--chrome-action-hover);color:var(--color-foreground,var(--dt-foreground))}.pl-status-chip-value{color:color-mix(in srgb,var(--dt-muted-foreground,var(--ui-text-tertiary)) 80%,transparent)}.pl-status-popover{width:288px;max-width:calc(100vw - 24px);padding:12px;font-size:12px}.pl-status-popover-head{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-bottom:14px}.pl-status-popover-head h3{font-size:12px;font-weight:600;margin:0}.pl-status-popover-head span{color:var(--ui-text-tertiary);font-size:11px}.pl-status-window-list{display:grid;gap:14px}.pl-status-window{display:grid;gap:6px}.pl-status-window-head{display:flex;justify-content:space-between;gap:10px}.pl-status-window-head>:last-child{font-variant-numeric:tabular-nums}.pl-status-chip-value[data-level=caution]{color:var(--ui-yellow)}.pl-status-chip-value[data-level=warning]{color:var(--ui-orange)}.pl-status-chip-value[data-level=critical]{color:var(--ui-red)}.pl-status-chip-pace{color:var(--ui-text-quaternary);font-weight:400}.pl-pace-value{color:var(--ui-yellow);font-weight:500;margin-left:6px}.pl-pace-track{display:flex;height:7px;overflow:hidden;border-radius:4px;background:var(--ui-stroke-secondary)}.pl-pace-track i{height:100%}.pl-pace-track [data-segment=used]{background:var(--ui-text-secondary)}.pl-pace-track [data-segment=pace-room]{background:var(--ui-yellow)}.pl-pace-track [data-segment=over-pace]{background:var(--ui-orange)}.pl-status-reset,.pl-status-window time,.pl-status-freshness,.pl-status-provenance{color:var(--ui-text-tertiary);font-size:11px}.pl-status-window time{color:var(--ui-text-quaternary)}.pl-pace-legend{display:flex;gap:12px;margin:14px 0;color:var(--ui-text-tertiary);font-size:10px}.pl-pace-legend i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px}.pl-pace-legend [data-legend=used]{background:var(--ui-text-secondary)}.pl-pace-legend [data-legend=paceRoom]{background:var(--ui-yellow)}.pl-pace-legend [data-legend=overPace]{background:var(--ui-orange)}.pl-status-freshness{margin-bottom:8px}.pl-status-provenance{margin-top:8px;color:var(--ui-text-quaternary);font-size:10px}
@@ -868,7 +965,18 @@ function ResetLink({ url, ctx, tools }) {
     : h('span', { children: label })
 }
 
+function creditText(fact, tools) {
+  if (fact?.display?.value?.code === 'value.unlimited') return tools.t('protocol.value.unlimited')
+  const value = numeric(fact?.value)
+  if (value === null || value < 0) return null
+  const whole = new Intl.NumberFormat(tools.locale, { maximumFractionDigits: 0, roundingMode: 'trunc' })
+  return value > 0 && value < 1 ? `<${whole.format(1)}` : whole.format(fact.value)
+}
+
 function Fact({ fact, tools, inheritedUnitCode, inheritedUnit, inheritedCurrencyCode }) {
+  if (fact.unit_code === 'codex_credit') return jsxs('div', { className: 'pl-fact', children: [
+    h('dt', { children: tools.t('gauges.creditLabel') }), h('dd', { children: creditText(fact, tools) ?? '—' })
+  ] })
   const label = displayText(fact.display?.label, fact.label, tools, 'factLabel')
   const valueRole = fact.display?.value == null && /^.+ · fim do período$/.test(String(fact.label))
     ? 'periodEndValue'
@@ -954,6 +1062,7 @@ function providerPlanText(provider, tools, fallback) {
 }
 
 function Provider({ provider: p, ctx, tools }) {
+  const heading = `pl-${p.id}-${p.account_key || 'overview'}`
   const groups = new Map()
   for (const w of p.windows) {
     const group = displayText(w.display?.group, w.group, tools, 'group')
@@ -969,9 +1078,9 @@ function Provider({ provider: p, ctx, tools }) {
   const listedFacts = facts.filter(fact => !resetLinkUrl(fact))
   const resetLinks = facts.map(resetLinkUrl).filter(Boolean)
   const alertIcon = p.problem?.code === 'provider.noQuotaApi' ? 'info' : 'warning'
-  return jsxs('section', { className: 'pl-section', 'aria-labelledby': `pl-${p.id}`, children: [
+  return jsxs('section', { className: 'pl-section', 'aria-labelledby': heading, children: [
     jsxs('div', { className: 'pl-section-head', children: [
-      jsxs('div', { className: 'pl-identity', children: [h('span', { className: 'pl-mark', 'aria-hidden': true, children: { 'openai-codex': '>_', anthropic: 'Cl', 'antigravity-subscription-directsdk': 'Ag', 'google-ai-ultra': 'G', deepseekv4pro: 'ds', zai: 'Z' }[p.id] }), jsxs('div', { children: [h('h2', { id: `pl-${p.id}`, children: p.name }), h('div', { className: 'pl-plan', children: plan })] })] }),
+      jsxs('div', { className: 'pl-identity', children: [h('span', { className: 'pl-mark', 'aria-hidden': true, children: { 'openai-codex': '>_', anthropic: 'Cl', 'antigravity-subscription-directsdk': 'Ag', 'google-ai-ultra': 'G', deepseekv4pro: 'ds', zai: 'Z', venice:'V', openrouter:'OR', copilot:'GH' }[p.id] }), jsxs('div', { children: [h('h2', { id: heading, children: p.name }), h('div', { className: 'pl-plan', children: plan })] })] }),
       jsxs('div', { className: 'pl-status', children: [p.status === 'ok' && h('span', { className: 'pl-status-dot' }), status] })
     ] }),
     (p.problem || p.error) && jsxs('div', { className: 'pl-alert', role: 'status', children: [h(Codicon, { name: alertIcon }), jsxs('div', { children: [p.status === 'stale' && h('strong', { children: tools.t('quota.staleNotice') }), localizedError(p.problem, p.error, tools)] })] }),
@@ -1134,7 +1243,7 @@ export function selectProviderWindows(provider, activeModel = '') {
   } else if (provider?.id === 'zai') {
     relevant = windows.filter(item => item.unit_code === 'token')
     weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
-  } else if (provider?.id === 'deepseekv4pro') {
+  } else if (provider?.id === 'deepseekv4pro' || billingIds.includes(provider?.id)) {
     relevant = windows
     weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
   } else {
@@ -1215,7 +1324,7 @@ function useQuotaProviders(query, enabled = true) {
   useEffect(() => {
     if (!enabled) return
     const now = Date.now()
-    const delays = (query.data?.providers || []).flatMap(provider => {
+    const delays = (query.data?.providers || []).flatMap(p => p.accounts?.length ? p.accounts : [p]).flatMap(provider => {
       if (!['ok', 'stale'].includes(provider.status)) return []
       const age = effectiveProviderAge(provider, now, query.dataUpdatedAt)
       return age !== null && age <= MAX_QUOTA_AGE_SECONDS
@@ -1227,7 +1336,9 @@ function useQuotaProviders(query, enabled = true) {
   }, [query.data, query.dataUpdatedAt, enabled, revision])
   const now = Date.now()
   const interrupted = Boolean(query.error) || query.fetchStatus === 'paused'
-  return (query.data?.providers || []).map(provider => providerForDisplay(provider, interrupted, now, query.dataUpdatedAt))
+  const display = row => providerForDisplay(row, interrupted, now, query.dataUpdatedAt)
+  return (query.data?.providers || []).map(provider => provider.accounts?.length
+    ? { ...display(provider), accounts: provider.accounts.map(display) } : display(provider))
 }
 
 const statusWindowLabel = (window, tools, showGroup = false) => {
@@ -1281,22 +1392,127 @@ function StatusWindow({ window, provider, tools, now, showGroup = false }) {
   ] })
 }
 
-function ProviderGauge({ ctx, provider, query, profile, connection, tools, weekly, relevant, weeklyState, used, now }) {
-  const usedText = statusPercent(used, tools)
+
+function accountRows(provider, options, tools) {
+  const accounts = provider.accounts || []
+  if (!accounts.length) return [provider]
+  const rows = [...accounts].sort((a,b) => a.account_key.localeCompare(b.account_key))
+  return rows.map((row, i) => {
+    const alias = options.aliases[row.account_key]?.trim()
+    const duplicate = alias && rows.some(other => other !== row && options.aliases[other.account_key]?.trim() === alias)
+    const tag = row.account_key.slice(0, 5)
+    const label = alias ? (duplicate ? `${alias} · ${tag}` : alias) : tools.t('gauges.account', tools.number.format(i+1), tag)
+    return { ...row, alias: label, active: provider.active_account_key === row.account_key }
+  })
+}
+
+function visibleAccounts(provider, settings, tools) {
+  if (!provider.accounts?.length) return [provider]
+  const options = accountOptions(settings.accounts[provider.id])
+  const rows = accountRows(provider, options, tools).filter(row => !options.hidden.includes(row.account_key))
+  if (!rows.length) return [{ ...provider, accounts: undefined, status: 'unavailable', windows: [], facts: [], plan: null, limit_reached: false }]
+  const active = rows.find(row => row.active)
+  const selected = active || rows.find(row => row.account_key === options.fallback) || rows[0]
+  if (provider.accounts.length === 1 && !options.aliases[selected.account_key]) return [{...selected, alias: null}]
+  const marked = rows.map(row => ({...row, fallback: !active && row === selected && provider.accounts.length > 1}))
+  if (options.mode === 'separate') return marked
+  return [{...marked[rows.indexOf(selected)], members: marked}]
+}
+
+function gaugeModel(provider, model, settings, tools, now) {
+  const { weekly, relevant } = selectProviderWindows(provider, model)
+  const available = ['ok','stale'].includes(provider.status)
+  const blocked = provider.limit_reached === true && provider.status === 'ok'
+  const credit = provider.id === 'openai-codex' && provider.facts?.find(f => f.unit_code === 'codex_credit' || f.display?.label?.code === 'fact.additionalCredits')
+  const balance = credit && creditText(credit, tools)
+  const windows = relevant.filter(w => !w.id?.startsWith('weekly_scoped_') && numeric(w.used_percent) !== null)
+  const primary = windows.find(w => numeric(w.used_percent) === 100)
+  const window = primary || weekly || (windows.length === 1 || billingIds.includes(provider.id) ? windows[0] : null)
+  const state = quotaPaceState(window, provider.status, now)
+  const used = state.used === null ? null : roundPercent(state.used)
+  const other = provider.facts?.find(f => f.headline && numeric(f.value) !== null)
+  let headline = null
+  if (!available) headline = '—'
+  else if (blocked || (balance && used === null)) headline = balance ? tools.t('gauges.credits', balance) : tools.t('gauges.exhausted')
+  else if (used === null && other) {
+    const formatted = amount(other.value, other.unit, tools, other.unit_code, other.currency_code, other.decimal_places)
+    headline = other.scope === 'key' ? tools.t('gauges.keyLimit', formatted) : formatted
+  } else if (used === null) headline = '—'
+  const remaining = settings[settings.style] === 'remaining'
+  const percent = remaining ? 100 - used : used
+  const pace = state.allowance === null ? null : remaining ? 100 - state.allowance : state.allowance
   const providerLabelKey = `statusBar.provider.${provider.id}`
   const providerLabelResolved = tools.t(providerLabelKey)
   const isAntigravityThirdParty = provider.id === 'antigravity-subscription-directsdk' &&
-    (weekly?.id === '3p-weekly' || (typeof weekly?.group === 'string' && /claude|gpt/i.test(weekly.group)))
+    (window?.id === '3p-weekly' || (typeof window?.group === 'string' && /claude|gpt/i.test(window.group)))
   const providerLabel = isAntigravityThirdParty
     ? tools.t('statusBar.antigravityThirdParty')
     : (providerLabelResolved === providerLabelKey ? (provider.name || provider.id) : providerLabelResolved)
   const multipleGroups = new Set(relevant.map(item => item.group).filter(Boolean)).size > 1
-  const title = tools.t('statusBar.usageTitle', providerLabel)
+  const account = provider.alias ? `${providerLabel} ${provider.alias}` : providerLabel
+  const label = provider.members ? providerLabel : account
+  const marker = provider.fallback ? tools.t('gauges.default') : provider.active ? tools.t('gauges.activeAccount') : ''
+  const title = [tools.t('statusBar.usageTitle', account), marker].filter(Boolean).join(' · ')
+  const windowLabel = window && statusWindowLabel(window, tools, multipleGroups)
+  const value = headline ?? statusPercent(percent, tools)
+  const reading = headline || (remaining
+    ? [windowLabel, tools.t('gauges.remaining', value), pace !== null && tools.t('gauges.timeLeft', statusPercent(pace,tools))].filter(Boolean).join(' · ')
+    : pace === null ? tools.t('statusBar.usedAria', windowLabel, value)
+      : tools.t('statusBar.paceAria', windowLabel, value, statusPercent(pace, tools)))
+  const tip = [title, blocked && tools.t('gauges.exhausted'), reading,
+    provider.status === 'stale' && tools.t('statusBar.freshness.stale')].filter(Boolean).join(' · ')
+  const windowTag = window?.period_seconds === FIVE_HOURS
+    ? tools.t('duration.short', tools.number.format(5), 'hour', 5) : null
+  return { provider, title, label, value, marker, state, percent, pace, headline, relevant, used, tip, windowTag }
+}
+
+function GaugeFace({ item, settings, tools }) {
+  const { provider, label, value, state, percent, pace, headline, used } = item
+  const ring = settings.style === 'rings'
+  const color = used >= 85 ? 'var(--ui-red)' : used >= 60 ? 'var(--ui-yellow)' : 'var(--ui-green)'
+  return [
+    ring && !headline && jsxs('svg', { width: 13, height: 13, viewBox: '0 0 14 14', 'aria-hidden': true, children: [
+      h('circle', { cx: 7, cy: 7, r: 6, fill: 'none', stroke: 'var(--ui-stroke-secondary)', strokeWidth: 2 }),
+      h('circle', { cx: 7, cy: 7, r: 6, fill: 'none', stroke: color, strokeWidth: 2, pathLength: 100,
+        strokeDasharray: `${percent} 100`, transform: 'rotate(-90 7 7)' })
+    ] }),
+    h('span', { className: 'pl-status-chip-label', children: label }),
+    !headline && item.windowTag && h('small', { children: item.windowTag }),
+    provider.members && h('small', { className: 'pl-count', children: tools.number.format(provider.members.length) }),
+    provider.fallback && h('small', { children: item.marker }),
+    headline || jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': state.level,
+      style: ring ? { color } : undefined, children: [
+        !ring && h('span', { className: 'pl-status-chip-bar', children: compactQuotaBar(percent) }),
+        !ring && ' ', h('span', { className: 'pl-status-chip-percent', children: value })
+      ] }),
+    !headline && !ring && pace !== null && h('span', { className: 'pl-status-chip-pace', children: `[${statusPercent(pace, tools)}]` }),
+    provider.status === 'stale' && h('span', { children: '∗' })
+  ]
+}
+
+function ProviderGauge({ item, common, hidden }) {
+  const { provider, tip } = item
+  return h(Popover, { children: [
+    h(PopoverTrigger, { asChild: true, children: h('button', {
+      type: 'button', 'aria-label': tip, title: tip, 'data-provider-chip': provider.id,
+      'data-account': provider.account_key, 'data-overflowed': hidden || undefined,
+      className: 'pl-status-chip inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground',
+      children: GaugeFace({ item, ...common })
+    }) }),
+    h(PopoverContent, { side: 'top', align: 'end', 'aria-label': item.title, className: 'pl-status-popover',
+      children: (provider.members || [provider]).map(row => h(GaugeDetails, {
+        ...common, ...gaugeModel(row, common.model, common.settings, common.tools, common.now)
+      }, row.account_key || row.id)) })
+  ] })
+}
+function GaugeDetails({ ctx, provider, query, profile, connection, tools, relevant, now, title }) {
+  const multipleGroups = new Set(relevant.map(item => item.group).filter(Boolean)).size > 1
+  const available = ['ok', 'stale'].includes(provider.status)
   const nextRefresh = Date.parse(provider.next_refresh_at || '')
   const cooldown = Number.isFinite(nextRefresh) ? Math.max(0, (nextRefresh - now) / 1000) : 0
   const refreshDisabled = query.isFetching || cooldown > 0
   const age = effectiveProviderAge(provider, now)
-  const baseFreshness = provider.status === 'stale'
+  const baseFreshness = !available ? tools.t('gauges.unknown') : provider.status === 'stale'
     ? `${tools.t('statusBar.freshness.stale')} · ${tools.t('statusBar.cachedAgo', compactDuration(age ?? 0, tools))}`
     : `${tools.t('statusBar.freshness.fresh')} · ${tools.t('statusBar.checkedAgo', compactDuration(age ?? 0, tools))}`
   const providerIssue = provider.problem || provider.error ? localizedError(provider.problem, provider.error, tools) : null
@@ -1305,33 +1521,11 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, weekl
     (fact.display?.label || legacyDescriptor(fact.label, 'factLabel'))?.code === 'fact.availableResets') : null
   const resets = Number.isSafeInteger(resetFact?.value) && resetFact.value >= 0 ? resetFact.value : null
   const resetUrl = resetFact ? resetLinkUrl(resetFact) : null
-  // One line like the host's context gauge: `<label> [bar] N% [pace]`. The
-  // window name the chip used to show ("7d") and the stale state live in the
-  // native tooltip, which reuses the popover's own window wording.
-  const windowLabel = statusWindowLabel(weekly, tools, multipleGroups)
-  const chipTitle = [title, weeklyState.allowance === null
-    ? tools.t('statusBar.usedAria', windowLabel, usedText)
-    : tools.t('statusBar.paceAria', windowLabel, usedText, statusPercent(weeklyState.allowance, tools)),
-    provider.status === 'stale' && tools.t('statusBar.freshness.stale')].filter(Boolean).join(' · ')
-  return h(Popover, { children: [
-    h(PopoverTrigger, { asChild: true, children: h('button', {
-      type: 'button', 'aria-label': title, title: chipTitle, 'data-provider-chip': provider.id,
-      className: 'pl-status-chip inline-flex h-full items-center gap-1 rounded-none px-1.5 text-[0.6875rem] text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground',
-      children: [
-        h('span', { className: 'pl-status-chip-label', children: providerLabel }),
-        jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': weeklyState.level, children: [
-          h('span', { className: 'pl-status-chip-bar', children: compactQuotaBar(used) }),
-          ' ',
-          h('span', { className: 'pl-status-chip-percent', children: usedText })
-        ] }),
-        weeklyState.allowance !== null && h('span', { className: 'pl-status-chip-pace', children: `[${statusPercent(weeklyState.allowance, tools)}]` }),
-        provider.status === 'stale' && h('span', { className: 'text-(--ui-text-quaternary)', children: '∗' })
-      ]
-    }) }),
-    h(PopoverContent, { side: 'top', align: 'end', 'aria-label': title, className: 'pl-status-popover', children: [
+  return jsxs('section', { className: 'pl-account-detail', children: [
       jsxs('div', { className: 'pl-status-popover-head', children: [h('h3', { children: title }), provider.plan && h('span', { children: provider.plan })] }),
+      provider.facts?.filter(f => !resetLinkUrl(f) && f.display?.label?.code !== 'fact.availableResets').map((fact, i) => h('dl', { className: 'pl-status-facts', children: h(Fact, { fact, tools }) }, i)),
       h('div', { className: 'pl-status-window-list', children: relevant.map(window => h(StatusWindow, { window, provider, tools, now, showGroup: multipleGroups }, `${window.id}:${window.period_seconds}`)) }),
-      h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
+      relevant.length > 0 && h('div', { className: 'pl-pace-legend', children: ['used', 'paceRoom', 'overPace'].map(name => jsxs('span', { children: [h('i', { 'data-legend': name }), tools.t(`statusBar.legend.${name}`)] }, name)) }),
       ['anthropic', 'openai-codex'].includes(provider.id) && (resetUrl
         ? h('div', { className: 'pl-status-resets', children: h(ResetLink, { url: resetUrl, ctx, tools }) })
         : h('dl', { className: 'pl-status-resets', children: h(Fact, {
@@ -1343,9 +1537,9 @@ function ProviderGauge({ ctx, provider, query, profile, connection, tools, weekl
       h('div', { className: 'pl-status-freshness', children: freshness }),
       h(Button, { variant: 'secondary', size: 'sm', disabled: refreshDisabled, onClick: () => { if (!refreshDisabled) query.refetch() }, children: query.isFetching ? tools.t('action.refreshing') : cooldown > 0 ? tools.t('statusBar.refreshEligible', compactDuration(cooldown, tools)) : tools.t('action.refresh') }),
       h('div', { className: 'pl-status-provenance', children: tools.t('statusBar.provenance', profile, connection) })
-    ] })
   ] })
 }
+
 
 function useTrackedChatProvider(ctx, queryClient, profile, connection) {
   const selection = useValue(activeChatProviderAtom)
@@ -1371,70 +1565,157 @@ export function StatusGaugeRoot({ ctx }) {
   const statusBarEnabled = statusBarEnabledForScope(preferences, connection, profile)
   const chatSelection = useTrackedChatProvider(ctx, client, profile, connection)
   const directProviderId = normalizeSessionProvider(chatSelection?.provider, [], chatSelection?.baseUrl)
-  const shouldQuery = statusBarEnabled && (
+  const settings = gaugeSettings(preferences, connection, profile)
+  const pinned = settings.mode === 'selected'
+  const shouldQuery = statusBarEnabled && (pinned ? settings.selected.length > 0 :
     (Boolean(directProviderId) && FOOTER_QUOTA_PROVIDER_IDS.includes(directProviderId)) ||
     isCustomProviderCandidate(chatSelection)
   )
   const query = useQuery(quotaQueryOptions(ctx, connection, profile, shouldQuery))
   const displayProviders = useQuotaProviders(query, shouldQuery)
   const activeProviderId = normalizeSessionProvider(chatSelection?.provider, displayProviders, chatSelection?.baseUrl)
-  // The root asks the host's content-sized right cluster for its chips' own
-  // width. When the bar is too crowded to grant it, the host shrinks the root
-  // below that width; the chips then stay in layout but invisible (so the
-  // requested width, and this measurement, cannot oscillate) and the compact
-  // "Usage" route covers the root instead.
+  const now = Date.now()
+  const ids = pinned ? settings.selected : activeProviderId ? [activeProviderId] : []
+  const providers = ids.flatMap(id => {
+    const row = displayProviders.find(p => p.id === id)
+    if (row) return visibleAccounts(row, settings, tools)
+    return pinned ? [{ id, name: id, windows: [], facts: [], status: 'unavailable' }] : []
+  })
+  const model = !pinned && (chatSelection?.model || host.state.model?.get?.()) || ''
+  const items = providers.map(p => gaugeModel(p, model, settings, tools, now))
+    .filter(item => pinned || item.provider.alias || item.headline !== '—')
+  const common = { ctx, query, profile, connection, tools, now, model, settings }
   const [rootNode, setRootNode] = useState(null)
-  const [crowded, setCrowded] = useState(false)
+  const [fit, setFit] = useState({ count: Infinity, tight: false, left: 0 })
+  const multi = pinned || items.length > 1
+  const signature = JSON.stringify(items.map(i => [i.tip, i.label, i.value, i.provider.members?.length]))
   useEffect(() => {
-    if (!rootNode || typeof ResizeObserver !== 'function') return undefined
+    if (!rootNode || typeof ResizeObserver !== 'function') return
     const row = rootNode.querySelector('.pl-status-chips')
-    const measure = () => setCrowded(Boolean(row) &&
-      rootNode.getBoundingClientRect().width + 0.5 < row.getBoundingClientRect().width)
+    const measure = () => {
+      const space = rootNode.getBoundingClientRect().width
+      const buttons = Array.from(row.querySelectorAll('[data-provider-chip]'))
+      row.removeAttribute('data-tight')
+      const tight = multi && row.getBoundingClientRect().width > space + 0.5
+      if (tight) row.setAttribute('data-tight', '')
+      let count = buttons.length, left = 0
+      if (row.getBoundingClientRect().width > space + 0.5) {
+        const origin = row.getBoundingClientRect().left
+        count = 0
+        for (const button of buttons) {
+          const right = button.getBoundingClientRect().right - origin
+          if (!multi || right + 46 > space) break
+          left = right + 2
+          count++
+        }
+      }
+      setFit(prev => prev.count === count && prev.tight === tight && prev.left === left ? prev : { count, tight, left })
+    }
     const observer = new ResizeObserver(measure)
     observer.observe(rootNode)
-    if (row) observer.observe(row)
+    observer.observe(row)
     measure()
     return () => observer.disconnect()
-  }, [rootNode, activeProviderId])
+  }, [rootNode, signature, multi, settings.style])
 
-  if (!shouldQuery) return null
-  if (query.error || query.data?.problem || query.data?.error) return null
-  if (!activeProviderId || !FOOTER_QUOTA_PROVIDER_IDS.includes(activeProviderId)) return null
-  const provider = displayProviders.find(item => item.id === activeProviderId)
-  if (!provider || !['ok', 'stale'].includes(provider.status)) return null
-  const activeModel = chatSelection?.model || (typeof host.state?.model?.get === 'function' ? host.state.model.get() : '') || ''
-  const now = Date.now()
-  const { weekly, relevant } = selectProviderWindows(provider, activeModel)
-  const weeklyState = weekly ? quotaPaceState(weekly, provider.status, now) : null
-  const used = weeklyState?.used === null || weeklyState?.used === undefined ? null : roundPercent(weeklyState.used)
-  if (used === null) return null
-  return h('div', { className: 'pl-status-gauges', 'data-gauge-count': 1,
-    'data-crowded': crowded ? '' : undefined, ref: setRootNode, children: [
+  if (!shouldQuery || !items.length || query.data?.problem || query.data?.error ||
+      (query.error && (!pinned || isHardQuotaError(query.error) || isBackendUnavailableError(query.error)))) return null
+  const hidden = items.slice(fit.count)
+  const overflow = multi && hidden.length > 0
+  return h('div', { className: 'pl-status-gauges', 'data-gauge-count': items.length,
+    'data-multi': multi || undefined, 'data-crowded': !multi && hidden.length ? '' : undefined, ref: setRootNode, children: [
     h('style', { children: STATUS_CSS }),
-    h('button', { type: 'button', className: 'pl-status-compact',
-      'aria-label': tools.t('command.open'), onClick: () => host.navigate(PATH),
-      children: tools.t('nav.usage') }),
-    h('div', { className: 'pl-status-chips', children: [
-      h(ProviderGauge, { ctx, provider, query, profile, connection, tools, weekly, relevant, weeklyState, used, now }, provider.id)
+    !multi && h('button', { type: 'button', className: 'pl-status-compact',
+      'aria-label': tools.t('command.open'), onClick: () => host.navigate(PATH), children: tools.t('nav.usage') }),
+    h('div', { className: 'pl-status-chips', 'data-tight': fit.tight ? '' : undefined,
+      children: items.map((item,index) => h(ProviderGauge, { item, common, hidden: overflow && index >= fit.count },
+        `${item.provider.id}:${item.provider.account_key || ''}`)) }),
+    overflow && h(Popover, { children: [
+      h(PopoverTrigger, { asChild: true, children: h('button', { type: 'button', className: 'pl-more',
+        style: { left: fit.left }, 'aria-label': tools.t('gauges.more', tools.number.format(hidden.length)),
+        children: `+${tools.number.format(hidden.length)}` }) }),
+      h(PopoverContent, { side: 'top', align: 'end', className: 'pl-status-popover', children: hidden.map(item =>
+        jsxs('details', { children: [h('summary', { children: `${item.label} · ${item.value} ${item.marker}` }),
+          ...(item.provider.members || [item.provider]).map(p => h(GaugeDetails, {
+            ...common, ...gaugeModel(p, model, settings, tools, now)
+          }, p.account_key || p.id))] }, `${item.provider.id}:${item.provider.account_key || ''}`)) })
     ] })
   ] })
 }
 
-function StatusGaugeSettings({ connection, profile, tools }) {
+function StatusGaugeSettings({ connection, profile, tools, providers }) {
   const preferences = useValue(statusBarPreferenceAtom)
   const enabled = statusBarEnabledForScope(preferences, connection, profile)
-  const label = tools.t('statusBar.activeChatLabel')
-  return jsxs('section', { className: 'pl-gauge-settings', 'aria-labelledby': 'pl-statusbar-title', children: [
-    h('h2', { id: 'pl-statusbar-title', children: tools.t('statusBar.title') }),
-    h('p', { className: 'pl-description', children: tools.t('statusBar.description') }),
-    h('div', { className: 'pl-gauge-grid', children: [
-      jsxs('label', { className: 'pl-gauge-option', children: [
-        h('span', { children: label }),
-        h(Switch, { checked: enabled, 'aria-label': label, onCheckedChange: checked => setStatusBarPreference(connection, profile, checked) })
-      ] })
-    ] }),
-    h('p', { className: 'pl-gauge-note', children: tools.t('statusBar.note') })
+  const settings = gaugeSettings(preferences, connection, profile)
+  const update = changes => setGaugeSettings(connection, profile, changes)
+  const t = key => tools.t(`gauges.${key}`)
+  const ids = [...new Set([...providers.map(p => p.id), ...settings.selected])]
+  const choice = (name, label, choices, selected, change) => jsxs('div', { className: 'pl-setting-line', children: [
+    h('span', { children: label }),
+    h('div', { className: 'pl-options', role: 'group', 'aria-label': label, children: choices.map(value =>
+      h('button', { type: 'button', 'aria-pressed': value === selected, 'data-gauge-control': `${name}.${value}`,
+        onClick: () => change(value), children: t(value === 'remaining' ? 'remainingLabel' : value) }, value)) })
   ] })
+  function accounts(provider) {
+    if (!provider?.accounts?.length) return null
+    const id = provider.id
+    const options = accountOptions(settings.accounts[id])
+    const save = delta => update({ accounts: { ...settings.accounts, [id]: { ...options, ...delta } } })
+    const rows = accountRows(provider, options, tools)
+    const visible = rows.filter(row => !options.hidden.includes(row.account_key))
+    const fallback = visible.find(row => row.account_key === options.fallback) || visible[0]
+    if (rows.length === 1 && !settings.accounts[id]) return null
+    return jsxs('details', { className: 'pl-accounts', children: [
+      h('summary', { children: tools.t('gauges.manage', provider.name, tools.number.format(rows.length)) }),
+      choice(id, t('display'), ['grouped','separate'], options.mode, mode => save({mode})),
+      ...rows.map(row => {
+        const key = row.account_key
+        const shown = !options.hidden.includes(key)
+        const tag = key.slice(0,5)
+        return jsxs('div', { className: 'pl-acct', children: [
+          h(Switch, { checked: shown, disabled: shown && visible.length === 1, 'data-gauge-control': `visible.${key}`,
+            'aria-label': `${t('show')} ${row.alias}`, onCheckedChange: check => {
+              const hidden = check ? options.hidden.filter(value => value !== key) : [...options.hidden,key]
+              const next = rows.find(a => !hidden.includes(a.account_key))
+              if (next) save({hidden, fallback: hidden.includes(options.fallback) ? next.account_key : options.fallback})
+            } }),
+          h('span', { children: tag }),
+          h(Input, { value: options.aliases[key] || '', maxLength: 12, placeholder: t('alias'),
+            'aria-label': `${t('alias')} ${tag}`, 'data-gauge-control': `alias.${key}`,
+            onChange: event => save({aliases:{...options.aliases,[key]:safeAlias(event.target.value)}}) }),
+          h('button', { type:'button', disabled: !shown, 'aria-label': `${t('default')} ${row.alias}`,
+            'data-gauge-control': `fallback.${key}`, 'aria-pressed': key === fallback?.account_key,
+            onClick: () => save({fallback:key}), children:t('default') })
+        ] },key)
+      }),
+      h('p',{className:'pl-gauge-note',children:t('fallbackHint')})
+    ] }, id)
+  }
+  const label = t('enable')
+  return jsxs('section', { className: 'pl-gauge-settings', 'aria-labelledby': 'pl-statusbar-title', children: [
+    jsxs('div',{className:'pl-setting-line',children:[
+      h('h2', { id:'pl-statusbar-title',children:tools.t('statusBar.title') }),
+      h(Switch,{checked:enabled,'aria-label':label,onCheckedChange:checked=>setStatusBarPreference(connection,profile,checked)})
+    ]}),
+    choice('mode', t('show'), ['active','selected'], settings.mode, mode => update({mode})),
+    choice('style', t('style'), ['bars','rings'], settings.style, style => update({style})),
+    choice(settings.style, t(settings.style), ['used','remaining'], settings[settings.style], value => update({[settings.style]:value})),
+    settings.mode === 'selected' && h('div', {className:'pl-picks', children: ids.map(id=>{
+      const label = providers.find(p=>p.id===id)?.name || id
+      return jsxs('label',{children:[h(Switch, { checked:settings.selected.includes(id), 'aria-label':label,
+        'data-gauge-control': `provider.${id}`, onCheckedChange: checked => update({selected:checked ? [...settings.selected,id] : settings.selected.filter(p=>p!==id)}) }),label]},id)
+    })}),
+    ...providers.map(accounts),
+    h('p', { className: 'pl-gauge-note', children: t('note') })
+  ] })
+}
+
+function AccountPanels({ provider, connection, profile, tools, ctx }) {
+  const settings = gaugeSettings(useValue(statusBarPreferenceAtom),connection,profile)
+  const options = accountOptions(settings.accounts[provider.id])
+  const rows = accountRows(provider, options, tools)
+  return rows.map(p => h(Provider, { ctx, tools, provider: p.alias && (rows.length > 1 || options.aliases[p.account_key])
+    ? { ...p, name: `${p.name} · ${p.alias}` } : p }, p.account_key || p.id))
 }
 
 export function QuotaPage({ ctx }) {
@@ -1456,20 +1737,20 @@ export function QuotaPage({ ctx }) {
   const selected = providers.some(p => p.id === preferred)
     ? preferred
     : (chatProviderId && providers.some(p => p.id === chatProviderId) ? chatProviderId : providers[0]?.id || '')
-  const count = providers.reduce((n, p) => n + p.windows.length, 0)
+  const count = providers.flatMap(p => p.accounts?.length ? p.accounts : [p]).reduce((n, p) => n + (p.windows?.length || 0), 0)
   const refreshSeconds = query.data?.refresh_seconds || 60
   const refreshMinutes = Math.max(1, Math.round(refreshSeconds / 60))
   const backendMissing = query.error && isBackendUnavailableError(query.error)
   return jsxs('div', { className: 'pl-page', children: [h('style', { children: CSS }), jsxs('div', { className: 'pl-content', children: [
     jsxs('header', { className: 'pl-header', children: [jsxs('div', { children: [h('h1', { children: t('meta.title') }), h('p', { className: 'pl-description', children: t('page.subtitle') })] }), jsxs(Button, { variant: 'secondary', size: 'sm', disabled: query.isFetching, onClick: () => { query.refetch(); client.invalidateQueries({ queryKey: ['provider-limits-history', 2, connection, profile] }) }, children: [h(Codicon, { name: 'refresh' }), query.isFetching ? t('action.refreshing') : t('action.refresh')] })] }),
     jsxs('div', { className: 'pl-meta', children: [jsxs('span', { className: 'pl-profile', children: [h(Codicon, { name: 'account' }), t('page.profile', profile)] }), query.data && h('span', { children: t('page.activeSummary', ...numberArguments(providers.length, tools), ...numberArguments(count, tools)) }), h('span', { children: t('page.autoRefresh', ...numberArguments(refreshMinutes, tools)) })] }),
-    h(StatusGaugeSettings, { connection, profile, tools }),
+    h(StatusGaugeSettings, { connection, profile, tools, providers }),
     query.isPending && h('div', { className: 'pl-loading', role: 'status', 'aria-live': 'polite', children: jsxs('div', { children: [t('page.loading'), h('div', { className: 'pl-loading-lines', 'aria-hidden': true, children: [h('span', {}), h('span', {}), h('span', {})] })] }) }),
     (query.error || query.data?.problem || query.data?.error) && jsxs('div', { className: 'pl-alert', role: 'alert', children: [h(Codicon, { name: 'info' }), jsxs('div', { children: [h('strong', { children: backendMissing ? t('error.backendMissingTitle') : t('error.refreshTitle') }), backendMissing ? t('error.backendMissingBody') : localizedError(query.data?.problem, query.data?.error || query.error, tools, 'error.refreshBody')] })] }),
     !query.isPending && !query.error && !query.data?.problem && !query.data?.error && providers.length === 0 && jsxs('div', { className: 'pl-empty', children: [h(Codicon, { name: 'plug' }), h('h2', { children: t('page.noProvidersTitle') }), h('p', { children: t('page.noProvidersBody') })] }),
     providers.length > 0 && jsxs(Tabs, { value: selected, onValueChange: setPreferred, children: [
       h(TabsList, { className: 'pl-tabs-list', 'aria-label': t('page.providersAria'), children: providers.map(p => h(TabsTrigger, { value: p.id, id: `pl-tab-${p.id}`, 'aria-controls': `pl-panel-${p.id}`, children: p.name }, p.id)) }),
-      ...providers.filter(p => p.id === selected).map(p => jsxs('div', { role: 'tabpanel', id: `pl-panel-${p.id}`, 'aria-labelledby': `pl-tab-${p.id}`, tabIndex: 0, children: [h(Provider, { provider: p, ctx, tools }), h(UsageHistory, { ctx, provider: p.id, profile, connection, tools }, `${connection}:${profile}:${p.id}`)] }, p.id))
+      ...providers.filter(p => p.id === selected).map(p => jsxs('div', { role: 'tabpanel', id: `pl-panel-${p.id}`, 'aria-labelledby': `pl-tab-${p.id}`, tabIndex: 0, children: [h(AccountPanels, { provider: p, connection, profile, ctx, tools }), h(UsageHistory, { ctx, provider: p.id, profile, connection, tools }, `${connection}:${profile}:${p.id}`)] }, p.id))
     ] }),
     h('footer', { className: 'pl-footer', children: t('page.footer', ...numberArguments(refreshSeconds, tools)) })
   ] })] })
@@ -1488,7 +1769,7 @@ export default {
       if (preferencesRegistration === registration) preferencesRegistration = null
       registration.storage = null
     })
-    statusBarPreferenceAtom.set(parseStatusBarPreference(ctx.storage?.get(PREFS_STORAGE_KEY, null)))
+    statusBarPreferenceAtom.set(parseStatusBarPreference(ctx.storage?.get(PREFS_STORAGE_KEY, null), ctx.storage?.get('statusGaugePreferences.v1', null)))
     activeChatProviderAtom.set(null)
     ctx.i18n.register(LOCALES)
     ctx.registerMany([

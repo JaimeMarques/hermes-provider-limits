@@ -70,3 +70,21 @@ test('parsing drops malformed scope entries and unknown keys while preserving va
   assert.equal(statusBarEnabledForScope(prefs, 'local', 'angel'), false)
   assert.equal(statusBarEnabledForScope(prefs, 'local', 'phoenix'), false)
 })
+
+test('presentation survives stored bytes, master changes and scoped legacy migration',async()=>{
+  const m=await loadPlugin(), key=JSON.stringify(['local','p'])
+  const defaults=m.gaugeSettings(null,'local','p')
+  assert.deepEqual([defaults.mode,defaults.style,defaults.bars,defaults.rings],['active','bars','used','remaining'])
+  const legacy={version:1,scopes:{[key]:{anthropic:true,zai:false}}}
+  let saved=m.parseStatusBarPreference({version:2,scopes:{[key]:{enabled:false}}},legacy)
+  assert.deepEqual(plain(m.gaugeSettings(saved,'local','p').selected),['anthropic'])
+  assert.equal(m.statusBarEnabledForScope(saved,'local','p'),false)
+  m.statusBarPreferenceAtom.set(saved)
+  m.setGaugeSettings('local','p',{mode:'selected',style:'rings',rings:'used',bars:'remaining',selected:['zai','anthropic']})
+  m.setStatusBarPreference('local','p',true)
+  saved=m.parseStatusBarPreference(plain(m.statusBarPreferenceAtom.get()))
+  const prefs=m.gaugeSettings(saved,'local','p')
+  assert.deepEqual([prefs.mode,prefs.style,prefs.bars,prefs.rings],['selected','rings','remaining','used'])
+  assert.deepEqual(plain(prefs.selected),['zai','anthropic'])
+  assert.deepEqual(plain(m.gaugeSettings(saved,'remote','p')),plain(defaults))
+})
