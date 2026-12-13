@@ -546,7 +546,9 @@ test('two Codex accounts share the Usage query while style and account controls 
   await click('style.rings')
   await click('openai-codex.separate')
   await page.waitForFunction(()=>document.querySelectorAll('[data-provider-chip]').length===2,null,{timeout:2500})
-  assert.match(await chips.nth(0).innerText(),/Main[\s\S]*42,368 cr/)
+  assert.match(await chips.nth(0).innerText(),/Main[\s\S]*42,368$/)
+  assert.match(await chips.nth(0).getAttribute('title'),/Codex credits remaining: 42,368/)
+  assert.equal(await page.locator('[data-preview-chip] .pl-credit-count').first().textContent(),'42,368')
   assert.match(await chips.nth(1).innerText(),/Work[\s\S]*88%/)
   await click('rings.used')
   assert.match(await chips.nth(1).innerText(),/12%/)
@@ -684,4 +686,28 @@ test('pinned overflow preserves partial and extra Antigravity pools without inve
   assert.deepEqual(await popup.locator('.pl-reading-value').allTextContents(),['69%','—','25%'])
   assert.equal(await popup.locator('[data-marker]').count(),0)
   assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
+})
+
+test('unavailable pins hide from the footer and preview, then return in order without changing picks',async t=>{
+  const glm={id:'zai',name:'GLM',status:'unavailable',age_seconds:0,problem:{code:'provider.noCodingPlan'},windows:[],facts:[]}
+  const other={id:'openrouter',name:'OpenRouter',status:'ok',age_seconds:0,windows:[],facts:[{headline:true,value:0,unit:'USD'}]}
+  const page=await browserFixture(t,{initialAge:0,rows:[other,glm],gauges:{mode:'selected',selected:['zai','venice','openrouter']}})
+  const ids=()=>page.locator('[data-provider-chip]').evaluateAll(nodes=>nodes.map(n=>n.dataset.providerChip))
+  const refresh=async rows=>{
+    await page.evaluate(rows=>{window.fixtureOptions.rows=rows;return fixture.refetch()},rows)
+    await page.clock.runFor(50)
+  }
+  assert.deepEqual(await ids(),['openrouter'])
+  assert.match(await page.locator('[data-provider-chip]').innerText(),/0 USD/)
+  assert.equal(await page.locator('[data-open-provider="zai"]').count(),1)
+  await page.locator('[data-customize]').evaluate(el=>el.click())
+  assert.equal(await page.locator('[data-preview-chip]').count(),1)
+  await refresh([glm])
+  assert.deepEqual(await ids(),[])
+  assert.equal(await page.locator('[data-preview-chip]').count(),0)
+  assert.match(await page.locator('.pl-preview').innerText(),/No readings available/)
+  await refresh([other,{...glm,status:'ok',problem:null,windows:[{id:'weekly',period_seconds:604800,unit_code:'token',used_percent:100}]}])
+  assert.deepEqual(await ids(),['zai','openrouter'])
+  assert.match(await page.locator('[data-provider-chip="zai"]').innerText(),/100%/)
+  assert.equal((await page.evaluate(()=>fixture.state())).calls,3)
 })

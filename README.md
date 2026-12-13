@@ -33,7 +33,10 @@ changing which mode opens first.
 
 - **Active chat** (default) follows the focused provider. **Selected providers**
   keeps the checked providers in selection order, even when changing chats.
-  An unavailable pinned reading shows a dash. A small `+N` opens overflow details.
+  Unavailable gauges hide automatically, including providers without a plan.
+  Picks stay checked and reappear in order when readings return. Usage still
+  shows the reason. Zero balances, exhausted windows and usable stale readings
+  stay visible. A small `+N` opens overflow details.
 - **Bars** default to used quota. **Rings** default to remaining. Each style
   remembers its own choice. The number and fill change together; a warning
   always reflects actual depletion. Brackets show elapsed time for Used and
@@ -56,6 +59,7 @@ changing which mode opens first.
 - **Codex credits remaining** is a credit count, not a dollar amount or a
   reset inventory. Whole numbers truncate; positive fractions below one show
   `<1`. A fresh limit-reached signal puts the balance ahead of weekly usage.
+  The gauge shows just the count in gold. Hover or open it for the full label.
   It does not prove a particular request spent credits. When the Codex pool
   is empty, supported Hermes versions can still provide a direct ChatGPT
   login. This fallback checks the runtime against the stored login, uses only

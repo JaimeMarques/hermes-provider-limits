@@ -225,7 +225,8 @@ function Preview({context:c}:{context:Context}) {
   const {providers,settings,tools,active,model,enabled}=c
   const items=enabled?gaugeItems(providers,settings,active,settings.mode==='active'?model:'',tools,Date.now()):[]
   return <div className="pl-preview" aria-live="polite">
-    {items.length===0?tools.t(!enabled?'usage.off':settings.mode==='active'?'usage.noActive':'usage.empty'):
+    {items.length===0?tools.t(!enabled?'usage.off':settings.mode==='active'?'usage.noActive':
+      settings.selected.length?'usage.noReadings':'usage.empty'):
       items.map(item=><PreviewGauge key={item.provider.id+':'+(item.provider.account_key||'')} item={item} context={c}/>)}
   </div>
 }

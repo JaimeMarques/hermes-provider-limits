@@ -207,3 +207,32 @@ test('removing the fallback and focus outline reproduces the original invisible 
     await browser.close()
   }
 })
+
+test('Codex count uses legible gold in light and dark across the pinned palettes', async () => {
+  const statusCSS = source.match(/export const STATUS_CSS = `([\s\S]*?)`\n/)[1]
+  const browser = await chromium.launch()
+  try {
+    const tab = await browser.newPage()
+    for (const { entries } of fixture.releases) for (const entry of entries) {
+      await tab.setContent(documentFor(statusCSS,entry))
+      const { text, fill } = await tab.evaluate(mode => {
+        document.documentElement.classList.toggle('dark',mode === 'dark')
+        const count = document.createElement('span')
+        count.className = 'pl-credit-count'
+        count.textContent = '37,525'
+        document.body.append(count)
+        const canvas = document.createElement('canvas').getContext('2d')
+        const rgb = element => {
+          canvas.fillStyle = element
+          canvas.fillRect(0,0,1,1)
+          return Array.from(canvas.getImageData(0,0,1,1).data).slice(0,3)
+        }
+        const fill = rgb(getComputedStyle(document.body).backgroundColor)
+        return { fill, text:rgb(getComputedStyle(count).color) }
+      },entry.mode)
+      const name = `${entry.name}/${entry.mode}`
+      assert.ok(text[0] > text[1] && text[1] > text[2], `${name}: expected gold, got ${text}`)
+      assert.ok(contrast(text,fill)>=4.5,`${name}: ${contrast(text,fill)}:1`)
+    }
+  } finally { await browser.close() }
+})

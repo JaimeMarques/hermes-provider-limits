@@ -379,6 +379,7 @@ export const LOCALES = {
       pin:name=>`Pin ${name} in Selected providers`, removed:'This account is no longer available.',
       historyScope:'Local history covers all accounts for this provider.', preview:'Preview',
       relative:'Bar length compares tokens on this page.', creditUnit:'credits',
+      noReadings:'No readings available for the selected providers.',
       noActive:'No gauge for the active chat.', empty:'Select a provider to preview its gauge.',
       off:'Gauges hidden', clear:'Clear', selectAll:'Select all', providers:'Providers',
       elapsed:value=>`${value} elapsed`, barMetric:'Show on bars', ringMetric:'Show in rings'
@@ -399,7 +400,7 @@ export const LOCALES = {
       fallbackHint:'Default is shown when the active login is unknown or hidden. These settings do not switch accounts.',
       note:'Saved per connection and profile. Brackets show time elapsed for Used or time remaining for Remaining.',
       default: 'Default', active: 'Active chat', more: count => `${count} more readings`, account: (index, tag) => `#${index} · ${tag}`,
-      creditLabel: 'Codex credits remaining', credits: value => `${value} cr`, exhausted: 'Limit reached',
+      creditLabel: 'Codex credits remaining', credits: value => `Codex credits remaining: ${value}`, exhausted: 'Limit reached',
       unknown: 'Unavailable', remaining: value => `${value} remaining`, timeLeft: value => `${value} time remaining`
     },
     statusBar: {
@@ -948,6 +949,8 @@ export const STATUS_CSS = `
 .pl-status-chips[data-tight] .pl-status-chip-bar{display:inline-block;transform:scaleX(.55);transform-origin:left;margin-right:-4ch}
 .pl-status-chip[data-overflowed]{visibility:hidden;pointer-events:none}
 .pl-status-chip .pl-count{background:var(--ui-stroke-secondary);padding:1px 4px;border-radius:4px}
+.pl-credit-count{color:#795608;font-variant-numeric:tabular-nums}
+.dark .pl-credit-count{color:#dfbc73}
 .pl-status-chip small{font-size:10px}.pl-status-chip svg{flex:none}
 .pl-more{position:absolute;top:0;height:100%;min-width:36px;font-size:11px;color:var(--ui-text-secondary)}
 .pl-more:hover{background:var(--chrome-action-hover)}
@@ -1406,24 +1409,25 @@ function visibleAccounts(provider, settings, tools) {
 }
 
 function gaugeModel(provider, model, settings, tools, now) {
+  if (!['ok','stale'].includes(provider.status)) return null
   const { weekly, relevant } = selectProviderWindows(provider, model)
-  const available = ['ok','stale'].includes(provider.status)
   const blocked = provider.limit_reached === true && provider.status === 'ok'
   const credit = provider.id === 'openai-codex' && provider.facts?.find(f => f.unit_code === 'codex_credit' || f.display?.label?.code === 'fact.additionalCredits')
-  const balance = credit && creditText(credit, tools)
+  const balance = credit ? creditText(credit, tools) : null
   const windows = relevant.filter(w => !w.id?.startsWith('weekly_scoped_') && numeric(w.used_percent) !== null)
   const primary = windows.find(w => numeric(w.used_percent) === 100)
   const window = primary || weekly || (windows.length === 1 || billingIds.includes(provider.id) ? windows[0] : null)
   const state = quotaPaceState(window, provider.status, now)
   const used = state.used === null ? null : roundPercent(state.used)
   const other = provider.facts?.find(f => f.headline && numeric(f.value) !== null)
+  const showCredits = balance !== null && (blocked || used === null)
   let headline = null
-  if (!available) headline = '—'
-  else if (blocked || (balance && used === null)) headline = balance ? tools.t('gauges.credits', balance) : tools.t('gauges.exhausted')
+  if (showCredits) headline = balance
+  else if (blocked) headline = tools.t('gauges.exhausted')
   else if (used === null && other) {
     const formatted = amount(other.value, other.unit, tools, other.unit_code, other.currency_code, other.decimal_places)
     headline = other.scope === 'key' ? tools.t('gauges.keyLimit', formatted) : formatted
-  } else if (used === null) headline = '—'
+  } else if (used === null) return null
   const remaining = settings[settings.style] === 'remaining'
   const percent = remaining ? 100 - used : used
   const pace = state.allowance === null ? null : remaining ? 100 - state.allowance : state.allowance
@@ -1441,7 +1445,7 @@ function gaugeModel(provider, model, settings, tools, now) {
   const title = [tools.t('statusBar.usageTitle', account), marker].filter(Boolean).join(' · ')
   const windowLabel = window && statusWindowLabel(window, tools, multipleGroups)
   const value = headline ?? statusPercent(percent, tools)
-  const reading = headline || (remaining
+  const reading = showCredits ? tools.t('gauges.credits', balance) : headline || (remaining
     ? [windowLabel, tools.t('gauges.remaining', value), pace !== null && tools.t('gauges.timeLeft', statusPercent(pace,tools))].filter(Boolean).join(' · ')
     : pace === null ? tools.t('statusBar.usedAria', windowLabel, value)
       : tools.t('statusBar.paceAria', windowLabel, value, statusPercent(pace, tools)))
@@ -1449,7 +1453,7 @@ function gaugeModel(provider, model, settings, tools, now) {
     provider.status === 'stale' && tools.t('statusBar.freshness.stale')].filter(Boolean).join(' · ')
   const windowTag = window?.period_seconds === FIVE_HOURS
     ? tools.t('duration.short', tools.number.format(5), 'hour', 5) : null
-  return { provider, title, label, value, marker, state, percent, pace, headline, relevant, used, tip, windowTag }
+  return { provider, title, label, value, marker, state, percent, pace, headline, showCredits, relevant, used, tip, windowTag }
 }
 
 function GaugeFace({ item, settings, tools }) {
@@ -1466,7 +1470,7 @@ function GaugeFace({ item, settings, tools }) {
     !headline && item.windowTag && h('small', { children: item.windowTag }),
     provider.members && h('small', { className: 'pl-count', children: tools.number.format(provider.members.length) }),
     provider.fallback && h('small', { children: item.marker }),
-    headline || jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': state.level,
+    item.showCredits ? h('span', { className:'pl-credit-count', children:value }) : headline || jsxs('span', { className: 'tabular-nums pl-status-chip-value', 'data-level': state.level,
       style: ring ? { color } : undefined, children: [
         !ring && h('span', { className: 'pl-status-chip-bar', children: compactQuotaBar(percent) }),
         !ring && ' ', h('span', { className: 'pl-status-chip-percent', children: value })
@@ -1535,11 +1539,10 @@ function gaugeItems(displayProviders, settings, activeProviderId, model, tools, 
   const ids = pinned ? settings.selected : activeProviderId ? [activeProviderId] : []
   const providers = ids.flatMap(id => {
     const row = displayProviders.find(p => p.id === id)
-    if (row) return visibleAccounts(row, settings, tools)
-    return pinned ? [{ id, name: id, windows: [], facts: [], status: 'unavailable' }] : []
+    return row ? visibleAccounts(row, settings, tools) : []
   })
-  return providers.map(p => gaugeModel(p, model, settings, tools, now))
-    .filter(item => pinned || item.provider.alias || item.headline !== '—')
+  // Filter after picking the account: never substitute a healthier sibling.
+  return providers.map(p => gaugeModel(p, model, settings, tools, now)).filter(Boolean)
 }
 
 export function StatusGaugeRoot({ ctx }) {
@@ -1616,7 +1619,9 @@ export function StatusGaugeRoot({ ctx }) {
         style: { left: fit.left }, 'aria-label': tools.t('gauges.more', tools.number.format(hidden.length)),
         children: `+${tools.number.format(hidden.length)}` }) }),
       h(PopoverContent, { side: 'top', align: 'end', className: 'pl-status-popover', children: hidden.map(item =>
-        jsxs('details', { children: [h('summary', { children: `${item.label} · ${item.value} ${item.marker}` }),
+        jsxs('details', { children: [h('summary', { title:item.tip, 'aria-label':item.tip, children:[`${item.label} · `,
+            item.showCredits ? h('span',{className:'pl-credit-count',children:item.value}) : item.value,
+            item.marker && ` ${item.marker}`] }),
           h(GaugeMenu,{...common,provider:item.provider})] }, `${item.provider.id}:${item.provider.account_key || ''}`)) })
     ] })
   ] })
@@ -2016,7 +2021,8 @@ function Focus({ context, target, open, picker, dir }) {
 function Preview({ context: c }) {
     const { providers, settings, tools, active, model, enabled } = c;
     const items = enabled ? gaugeItems(providers, settings, active, settings.mode === 'active' ? model : '', tools, Date.now()) : [];
-    return h("div", { className: "pl-preview", "aria-live": "polite", children: items.length === 0 ? tools.t(!enabled ? 'usage.off' : settings.mode === 'active' ? 'usage.noActive' : 'usage.empty') :
+    return h("div", { className: "pl-preview", "aria-live": "polite", children: items.length === 0 ? tools.t(!enabled ? 'usage.off' : settings.mode === 'active' ? 'usage.noActive' :
+            settings.selected.length ? 'usage.noReadings' : 'usage.empty') :
             items.map(item => h(PreviewGauge, { item: item, context: c }, item.provider.id + ':' + (item.provider.account_key || ''))) });
 }
 function UsageScreen(c) {
