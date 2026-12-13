@@ -91,9 +91,10 @@ const ctx = {
   onEvent: host.onEvent,
   storage: { get: () => ({ version: 2, scopes: { '["local","angel"]': { enabled: window.fixtureOptions?.enabled !== false, gauges: window.fixtureOptions?.gauges } } }), set() {} },
   rest: async url => {
-    if (!url.startsWith('/quota?')) return { sessions: [], models: [], total_sessions: 0, totals: { total_tokens: 0 } }
+    if (!url.startsWith('/quota?')) return window.fixtureOptions.history ?? { sessions: [], models: [], total_sessions: 0, totals: { total_tokens: 0 } }
     calls++
     if (restError) throw new Error(restError)
+    if (window.fixtureOptions.rows) return {schema_version:3,profile:'angel',profile_identity:{name:'angel',id:'b'.repeat(64)},providers:window.fixtureOptions.rows}
     const ids = window.fixtureOptions?.providerIds ?? [window.fixtureOptions?.providerId ?? 'anthropic']
     return { schema_version: 3, profile: 'angel', profile_identity: { name: 'angel', id: 'b'.repeat(64) },
       refresh_seconds: 60, providers: ids.map(id => {
@@ -223,6 +224,7 @@ async function browserFixture(t, options = {}) {
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: options.viewportWidth ?? (options.narrow ? 420 : 1100), height: options.viewportHeight ?? 720 },
     deviceScaleFactor: options.deviceScaleFactor ?? 1 })
+  page.setDefaultTimeout(3500)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await page.clock.install({ time: new Date('2026-09-20T12:00:00Z') })
@@ -250,7 +252,7 @@ async function browserFixture(t, options = {}) {
     window.fixtureOptions.enabled === false
       ? true
       : window.fixtureOptions.expectHidden
-        ? Boolean(document.querySelector('#page .pl-section, #page .pl-alert'))
+        ? Boolean(document.querySelector('#page .pl-overview, #page .pl-section, #page .pl-alert'))
         : Boolean(document.querySelector('[data-provider-chip]'))
   ), null, { timeout: 3000 }).catch(async error => {
     throw new Error(`${error.message}; errors: ${JSON.stringify(errors)}; DOM: ${await page.locator('#root').innerText()}`)
@@ -262,6 +264,7 @@ async function browserFixture(t, options = {}) {
 for (const providerId of ['anthropic', 'openai-codex']) for (const noFetchedAt of [false, true]) {
   test(`paused error-free observers expire both Usage and popover without requests (${providerId}, noFetchedAt=${noFetchedAt})`, async t => {
     const page = await browserFixture(t, { noFetchedAt, providerId })
+    await page.locator('[data-open-provider]').first().evaluate(el => el.click())
     const initial = await page.evaluate(() => fixture.state())
     assert.equal(initial.calls, 1, 'both mounted surfaces share the actual request')
     assert.equal(initial.observers, 2)
@@ -316,6 +319,7 @@ for (const providerId of ['anthropic', 'openai-codex']) for (const noFetchedAt o
 
 test('already expired successful responses stay unavailable on Usage and hidden in the footer', async t => {
   const page = await browserFixture(t, { initialAge: 901, expectHidden: true })
+  await page.locator('[data-open-provider]').first().evaluate(el => el.click())
   const state = await page.evaluate(() => fixture.state())
   assert.equal(state.fetchStatus, 'idle')
   assert.equal(state.error, null)
@@ -536,6 +540,7 @@ test('two Codex accounts share the Usage query while style and account controls 
   assert.match(await chips.first().innerText(),/Default[\s\S]*12%/)
   assert.equal(await page.locator('.pl-account-detail').count(),2)
   const click=key=>page.locator(`[data-gauge-control="${key}"]`).evaluate(el=>el.click())
+  await page.locator('[data-customize]').evaluate(el=>el.click())
   await click('style.rings')
   await click('openai-codex.separate')
   await page.waitForFunction(()=>document.querySelectorAll('[data-provider-chip]').length===2,null,{timeout:2500})
@@ -544,5 +549,74 @@ test('two Codex accounts share the Usage query while style and account controls 
   await click('rings.used')
   assert.match(await chips.nth(1).innerText(),/12%/)
   assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
+  await page.evaluate(()=>fixture.unmount())
+})
+test('Overview navigation uses separate logins, opens Focus and previews the same scoped gauges', async t => {
+  const id = 'openai-codex', a = 'a'.repeat(64), b = 'b'.repeat(64)
+  const page = await browserFixture(t, {providerIds:[id,'anthropic','google-ai-ultra'], accounts:true,
+    initialAge:0, activeProvider:id, gauges:{accounts:{[id]:{aliases:{[a]:'Main',[b]:'Work'},fallback:b}}}})
+  const rows = page.locator('#page [data-open-provider]')
+  assert.equal(await rows.count(),4)
+  assert.equal(await page.locator('#page .pl-gauge-settings, #page .pl-history').count(),0)
+  assert.match(await rows.nth(0).innerText(), /Main[\s\S]*42,368/)
+  assert.match(await rows.nth(1).innerText(), /Work[\s\S]*88%[\s\S]*22/)
+  const click = selector => page.locator('#page '+selector).first().evaluate(el=>el.click())
+  await click('[data-direction="used"]')
+  assert.match(await rows.nth(1).innerText(), /12%/)
+  await rows.nth(1).evaluate(el=>el.click())
+  assert.equal(await page.locator('.pl-history').count(),1)
+  assert.equal(await page.locator('.pl-dial circle').count(),2)
+  assert.match(await page.locator('.pl-section').innerText(),/Work/)
+  assert.doesNotMatch(await page.locator('.pl-section').innerText(),/42,368/)
+  await click('[data-account-key]')
+  assert.match(await page.locator('.pl-section').innerText(),/42,368/)
+  await click('[data-customize]')
+  await click('[data-gauge-control="style.rings"]')
+  assert.match(await page.locator('.pl-preview').innerText(), /88%/)
+  await click('[data-done]')
+  await click('[data-overview]')
+  await click('[data-open-provider="google-ai-ultra"]')
+  assert.equal(await page.locator('.pl-history').count(),1)
+  assert.equal(await page.locator('.pl-dial').count(),0)
+  assert.equal((await page.evaluate(()=>fixture.state())).calls,1)
+  await page.evaluate(()=>fixture.unmount())
+})
+test('Usage keeps missing, balance-only, scoped and rolling readings distinct; session detail fits a narrow page', async t => {
+  const provider = (id, name, windows=[],facts=[])=>({id,name,status:'ok',age_seconds:5,windows,facts})
+  const reset_at='2026-09-20T13:15:00Z'
+  const rows=[
+    provider('anthropic','Claude',[
+      {id:'five_hour',group:'Claude',label:'Session',period_seconds:18000,used_percent:83,reset_at},
+      {id:'seven_day',group:'Claude',label:'Week',period_seconds:604800,used_percent:34,reset_at},
+      {id:'weekly_scoped_fable',group:'Fable',label:'7 days',period_seconds:604800,used_percent:13,reset_at}]),
+    provider('zai','GLM', [{id:'rolling',label:'Rolling',unit_code:'token',rolling:true,period_seconds:18000,used_percent:21,reset_at}]),
+    provider('openrouter','OpenRouter',[],[{value:0,unit:'USD',headline:true,scope:'key'}]),
+    {...provider('venice','Venice',[],[{value:7.25,unit:'USD',headline:true},{value:2.4,unit:'DIEM'}]), status:'stale'},
+    {...provider('google-ai-ultra','Google AI Ultra'),status:'unavailable',problem:{code:'provider.noQuotaApi'}}
+  ]
+  const summary={total_tokens:1456,input_tokens:1400,output_tokens:56,cache_read_tokens:0,cache_write_tokens:0,api_call_count:2}
+  const history={totals:summary,total_sessions:1,by_model:[],sessions:[{session_id:'chat-1',title:'Investigate quota',source:'Desktop',summary,models:[{...summary,model:'Claude',task:'chat'}]}]}
+  const page=await browserFixture(t,{rows,history,initialAge:0,viewportWidth:375,activeProvider:'anthropic'})
+  const row=id=>page.locator(`[data-open-provider="${id}"]`)
+  assert.match(await row('anthropic').innerText(),/17%[\s\S]*66%[\s\S]*Fable[\s\S]*87%/)
+  assert.match(await row('zai').innerText(), /Next quota refresh/)
+  assert.match(await row('openrouter').innerText(), /Key[\s\S]*0 USD/)
+  assert.match(await row('venice').innerText(), /Stale[\s\S]*7.25 USD[\s\S]*2.4 DIEM/)
+  assert.equal(await row('google-ai-ultra').locator('[role=meter]').count(),0)
+  const fits=()=>page.locator('.pl-page').evaluate(el=>el.scrollWidth===el.clientWidth)
+  for(const width of [320,375,510,840,890,1280]) {
+    await page.setViewportSize({width,height:800})
+    assert.ok(await fits(), `Overview overflows at ${width}`)
+  }
+  await page.setViewportSize({width:375,height:800})
+  await row('anthropic').evaluate(el=>el.click())
+  await page.clock.runFor(30)
+  const session=page.locator('.pl-ledger summary')
+  assert.match(await session.innerText(), /Investigate quota/)
+  await session.evaluate(el=>el.click())
+  assert.match(await page.locator('.pl-ledger details[open]').innerText(), /1,456/)
+  assert.ok(await fits())
+  await page.locator('[data-customize]').evaluate(el=>el.click())
+  assert.ok(await fits())
   await page.evaluate(()=>fixture.unmount())
 })

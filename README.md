@@ -19,7 +19,14 @@ Unknown values stay unknown. The plugin does not turn percentages into invented 
 
 ## Status bar and accounts
 
-Open **Usage → Status bar**. The master switch, presentation, selected providers
+**Usage** opens an overview grouped by plan limits, balances and other providers.
+Each login has its own row. Select one to open Focus, then switch accounts or
+providers without changing the chat login. The page defaults to Remaining;
+its Used toggle changes the numbers and fills together, independently of the
+footer. Session rows expand into the original accounting details. Their short
+bars compare token counts on that page only; model totals span all matches.
+
+Open **Usage → Customize** to preview the status bar. The master switch, presentation, selected providers
 and account settings are saved per connection and profile. Existing explicit
 on/off choices survive upgrades. Old provider picks are imported without
 changing which mode opens first.
@@ -162,7 +169,9 @@ provider-limits/
     └── plugin.js
 ```
 
-The Desktop UI calls its backend through the plugin-scoped `ctx.rest` namespace. No build step is required.
+The Desktop UI calls its backend through the plugin-scoped `ctx.rest` namespace.
+The checked-in `desktop/plugin.js` runs without a build step or additional
+runtime dependencies.
 
 ## Localization
 
@@ -173,6 +182,12 @@ Page content is reactive to locale changes. Sidebar and command-palette labels a
 Schema v3 adds profile identity, semantic period durations, and bounded freshness metadata. The shared live quota query requires schema v3; update/reload the backend with the frontend. Schema v2 introduced locale-neutral display descriptors and stable problem codes; legacy presentation fields remain temporarily for v1 compatibility. Provider names, named upstream plans, model IDs, session titles, and other upstream values remain literal. Do not add translated prose to new API fields.
 
 ## Development
+
+Edit the page in `src/usage.tsx` and `src/usage.css`. After `npm ci --include=dev`,
+run `npm run build` and commit the updated `desktop/plugin.js` with its sources.
+Only the marked block is generated. The SDK adapter, English locale, shared
+readers and status contribution remain hand-written JavaScript outside it.
+`npm run check:ui` type-checks the presentation and rejects a stale bundle.
 
 Use [the pinned real-release setup](BACKEND_COMPATIBILITY.md) for Python
 verification; it runs against Hermes 0.21.3 and its frozen dependency lock.

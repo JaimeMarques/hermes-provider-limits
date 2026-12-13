@@ -73,9 +73,14 @@ async function renderPage({ legacyHost = false } = {}) {
     }
     return { type, props }
   }
+  const hooks = new Map()
   const useState = initial => {
     const index = stateIndex++
-    return [initial, value => stateUpdates.push({ index, value: typeof value === 'function' ? value(initial) : value })]
+    return [hooks.has(index) ? hooks.get(index) : initial, value => {
+      const next = typeof value === 'function' ? value(initial) : value
+      hooks.set(index, next)
+      stateUpdates.push({index, value:next})
+    }]
   }
   const quota = {
     providers: [{ id: 'openai-codex', name: 'Codex', status: 'ok', plan: null, windows: [], facts: [], source: null, fetched_at: null, url: null }]
@@ -166,6 +171,9 @@ async function renderPage({ legacyHost = false } = {}) {
   if (!legacyHost) ctx.os = { openExternal() {} }
   pluginModule.namespace.default.register(ctx)
   const route = contributions.find(item => item.area === 'routes')
+  walk(route.render()).find(n=>n.props?.['data-open-provider']).props.onClick()
+  stateUpdates.length=0
+  stateIndex=0
   return { nodes: walk(route.render()), stateUpdates, queries }
 }
 

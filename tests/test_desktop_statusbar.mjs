@@ -69,7 +69,7 @@ async function loadPlugin(statusBarEnabled = true, queryResult = { data: quota, 
   }
   await module.link(specifier => {
     if (specifier === 'react/jsx-runtime') return synthetic(specifier, { jsx, jsxs: jsx })
-    if (specifier === 'react') return synthetic(specifier, { useState: value => [value, () => {}], useEffect: () => {}, useMemo: fn => fn() })
+    if (specifier === 'react') return synthetic(specifier, { useState: value => [value==='overview' && options.customize ? 'customize' : value, () => {}], useEffect: () => {}, useMemo: fn => fn() })
     return synthetic(specifier, sdk)
   })
   await module.evaluate()
@@ -754,7 +754,7 @@ test('account aliases, grouped default, hidden active and separate gauges never 
 
 test('Usage controls update independent account, display, and style preferences', async()=>{
   const p=quota.providers[1], accounts=['alice','bob'].map(account_key=>({...p,account_key}))
-  const {mod,state}=await loadPlugin(true,{data:{...quota,providers:[{...p,accounts}]}},{localize:true,activeProvider:p.id})
+  const {mod,state}=await loadPlugin(true,{data:{...quota,providers:[{...p,accounts}]}},{localize:true,activeProvider:p.id,customize:true})
   const render=state.contributions.find(item=>item.id==='page').render
   const control=id=>walk(render()).find(n=>n.props?.['data-gauge-control']===id)
   const config=()=>mod.gaugeSettings(mod.statusBarPreferenceAtom.get(),'local','angel')

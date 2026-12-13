@@ -23,8 +23,11 @@ async function loadPlugin({
   quotaError = null,
   legacyHost = false,
   os = { openExternal() {} },
+  screen = quotaData.providers?.length ? 'focus' : 'overview',
   transformSource = source => source
 } = {}) {
+  const hooks = new Map()
+  let cursor = 0
   const state = {
     bundles: null, contributions: null, locale, quotaData, historyData,
     // Captured so tests can execute the real queryFn instead of trusting a stub.
@@ -85,7 +88,11 @@ async function loadPlugin({
   await module.link(specifier => {
     if (specifier === 'react/jsx-runtime') return synthetic(specifier, { jsx: element, jsxs: element })
     if (specifier === 'react') return synthetic(specifier, {
-      useState: value => [typeof value === 'function' ? value() : value, () => {}],
+      useState: value => {
+        const slot = cursor++
+        return [hooks.has(slot) ? hooks.get(slot) : typeof value === 'function' ? value() : value,
+          next => hooks.set(slot, next)]
+      },
       useEffect: () => {},
       useMemo: fn => fn()
     })
@@ -113,6 +120,21 @@ async function loadPlugin({
   }
   if (!legacyHost) ctx.os = os
   module.namespace.default.register(ctx)
+  // The SDK harness expands lazy function nodes. Drive actual navigation
+  // before asserting translated Focus details, not an invisible copy of them.
+  const route = state.contributions.find(item => item.area === 'routes')
+  const render = route.render
+  route.render = () => {
+    cursor = 0
+    if (screen !== 'overview') {
+      const attr = screen === 'focus' ? 'data-open-provider' : 'data-customize'
+      const action = findNodes(render(), node => node.props?.[attr] != null)[0]
+      action?.props.onClick()
+      cursor = 0
+    }
+    // Every traversal of the returned tree starts with the same hook cursor.
+    return { type: () => {cursor=0; return render()}, props:{} }
+  }
   return { mod: module.namespace, state }
 }
 
@@ -126,7 +148,7 @@ function flattenText(node) {
 
 function findNodes(node, predicate) {
   if (node == null || node === false) return []
-  if (Array.isArray(node)) return node.flatMap(child => findNodes(child, predicate))
+  if (Array.isArray(node)) return Array.from(node).flatMap(child => findNodes(child, predicate))
   if (typeof node !== 'object') return []
   if (typeof node.type === 'function') return findNodes(node.type(node.props || {}), predicate)
   return [
@@ -222,7 +244,7 @@ test('page transport failures honor the same stale ceiling and hard provider sta
 })
 
 test('renders one default-on active-chat status bar switch and updates shared preferences', async () => {
-  const { mod, state } = await loadPlugin()
+  const { mod, state } = await loadPlugin({screen:'customize'})
   const page = state.contributions.find(item => item.area === 'routes').render()
   const switches = findNodes(page, node => node.type === 'sdk-switch')
 

@@ -1,6 +1,6 @@
 import { jsx as h, jsxs } from 'react/jsx-runtime'
 import { useState, useEffect, useMemo } from 'react'
-import { host, atom, useValue, useQuery, useQueryClient, usePluginI18n, useI18n, Button, Switch, Input, Codicon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsList, TabsTrigger, Popover, PopoverTrigger, PopoverContent, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA, STATUSBAR_AREAS } from '@hermes/plugin-sdk'
+import { host, atom, useValue, useQuery, useQueryClient, usePluginI18n, useI18n, Button, Switch, Input, Codicon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Popover, PopoverTrigger, PopoverContent, ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA, STATUSBAR_AREAS } from '@hermes/plugin-sdk'
 
 const ID = 'provider-limits'
 const PATH = '/provider-limits'
@@ -371,6 +371,17 @@ export const LOCALES = {
     nav: { usage: 'Usage' },
     command: { open: 'Open usage and limits' },
     action: { refresh: 'Refresh', refreshing: 'Refreshing…' },
+    usage: {
+      overview:'Overview', direction:'Page percentages', plans:'Plan limits', balances:'Balances',
+      provider:'Provider', other:'Other providers', credits:'Credits', customize:'Customize', done:'Done',
+      legend:'Times show when each limit resets. Rolling windows show the next refresh instead.',
+      pin:name=>`Pin ${name} in Selected providers`, removed:'This account is no longer available.',
+      historyScope:'Local history covers all accounts for this provider.', preview:'Preview',
+      relative:'Bar length compares tokens on this page.', creditUnit:'credits',
+      noActive:'No gauge for the active chat.', empty:'Select a provider to preview its gauge.',
+      off:'Gauges hidden', clear:'Clear', selectAll:'Select all', providers:'Providers',
+      elapsed:value=>`${value} elapsed`, barMetric:'Show on bars', ringMetric:'Show in rings'
+    },
     gauges: {
       enable: 'Show usage gauges', show:'Show', style:'Style', selected:'Selected providers',
       activeAccount:'Active', keyLimit: value => `Key: ${value}`,
@@ -1014,24 +1025,35 @@ export function legacyWindowUnits(window, providerId) {
   return { unitCode: zai, currencyCode: undefined, decimalPlaces: undefined }
 }
 
-function Meter({ value: w, tools, providerId }) {
-  const known = isNumber(w.used_percent)
+function Meter({ value: w, tools, providerId, direction, status }) {
+  const current = shownPercent(w, direction)
+  const used = numeric(w.used_percent)
+  const known = current !== null
+  const pace = quotaPaceState(w,status).allowance
   const severity = known && w.used_percent >= 95 ? 'danger' : known && w.used_percent >= 80 ? 'warn' : 'normal'
   // Gate on numeric() rather than isNumber() so an all-string schema-v1 payload
   // still renders its amounts instead of collapsing to the subscription fallback.
   const absolute = numeric(w.limit) !== null || numeric(w.used) !== null || numeric(w.remaining) !== null
   const label = displayText(w.display?.label, w.label, tools, 'window')
   const group = displayText(w.display?.group, w.group, tools, 'group')
-  const usedPercent = pct(w.used_percent, tools)
-  const remainingPercent = pct(w.remaining_percent, tools)
+  const usedPercent = pct(used, tools)
+  const remainingPercent = pct(shownPercent(w,'remaining') ?? numeric(w.remaining_percent), tools)
+  const metric = direction==='used' ? usedPercent : remainingPercent
   const units = legacyWindowUnits(w, providerId)
   const formatAmount = value => amount(value, w.unit, tools, units.unitCode, units.currencyCode, units.decimalPlaces)
   return jsxs('div', { className: 'pl-window', 'data-severity': severity, children: [
-    jsxs('div', { className: 'pl-window-top', children: [h('span', { className: 'pl-window-label', children: label }), jsxs('span', { className: 'pl-rest', children: [w.unlimited ? tools.t('quota.unlimited') : remainingPercent, !w.unlimited && h('small', { children: tools.t('quota.remaining') })] })] }),
-    h('div', { className: 'pl-track', 'data-unknown': !known, role: known ? 'progressbar' : undefined, 'aria-label': tools.t('quota.meterAria', group, label), 'aria-valuemin': known ? 0 : undefined, 'aria-valuemax': known ? 100 : undefined, 'aria-valuenow': known ? Math.max(0, Math.min(100, w.used_percent)) : undefined, 'aria-valuetext': known ? tools.t('quota.meterValue', usedPercent, remainingPercent) : undefined, children: known && h('div', { className: 'pl-fill', style: { transform: `scaleX(${Math.min(100, Math.max(0, w.used_percent)) / 100})` } }) }),
-    jsxs('div', { className: 'pl-measure', children: [h('span', { children: known ? tools.t('quota.used', usedPercent) : tools.t('quota.unknownUsage') }), h('span', { children: absolute ? `${formatAmount(w.used)} / ${formatAmount(w.limit)}` : tools.t('quota.subscriptionQuota') })] }),
+    jsxs('div', { className:'pl-window-top',children:[h('span',{className:'pl-window-label',children:label}),
+      jsxs('span',{className:'pl-rest',children:[w.unlimited?tools.t('quota.unlimited'):metric,
+        !w.unlimited && h('small',{children:tools.t(direction==='used'?'gauges.used':'quota.remaining')})]})]}),
+    h('div',{className:'pl-track','data-unknown':!known,role:known?'progressbar':undefined,
+      'aria-label':tools.t('quota.meterAria',group,label),'aria-valuemin':known?0:undefined,'aria-valuemax':known?100:undefined,
+      'aria-valuenow':known?clampPercent(current):undefined,'aria-valuetext':known?tools.t('quota.meterValue',usedPercent,remainingPercent):undefined,
+      children:known && h('div',{className:'pl-fill',style:{background:laneTone(w),transform:`scaleX(${clampPercent(current)/100})`}})}),
+    jsxs('div',{className:'pl-measure',children:[h('span',{children:!known?tools.t('quota.unknownUsage'):direction==='used'
+      ? tools.t('gauges.remaining',remainingPercent):tools.t('quota.used',usedPercent)}),
+      h('span',{children:absolute?`${formatAmount(w.used)} / ${formatAmount(w.limit)}`:pace!==null?tools.t('usage.elapsed',statusPercent(pace,tools)):tools.t('quota.subscriptionQuota')})]}),
     absolute && numeric(w.remaining) !== null && h('p', { className: 'pl-note', children: tools.t('quota.available', formatAmount(w.remaining)) }),
-    jsxs('div', { className: 'pl-renewal', children: [resetText(w.reset_at, tools), w.reset_at && h('time', { dateTime: w.reset_at, children: tools.dateTime.format(new Date(w.reset_at)) })] }),
+    jsxs('div', { className: 'pl-renewal', children: [w.rolling ? timedLabel(w,tools) : resetText(w.reset_at, tools), Number.isFinite(Date.parse(w.reset_at)) && h('time', { dateTime: w.reset_at, children: tools.dateTime.format(new Date(w.reset_at)) })] }),
     w.details?.length > 0 && jsxs('details', { className: 'pl-details', children: [h('summary', { children: tools.t('quota.details') }), h('dl', { children: w.details.map((fact, i) => h(Fact, { fact, tools, inheritedUnitCode: units.unitCode, inheritedUnit: w.unit, inheritedCurrencyCode: units.currencyCode }, i)) })] })
   ] })
 }
@@ -1062,7 +1084,7 @@ function providerPlanText(provider, tools, fallback) {
   return fallback
 }
 
-function Provider({ provider: p, ctx, tools }) {
+function Provider({ provider: p, ctx, tools, direction, dial }) {
   const heading = `pl-${p.id}-${p.account_key || 'overview'}`
   const groups = new Map()
   for (const w of p.windows) {
@@ -1081,11 +1103,17 @@ function Provider({ provider: p, ctx, tools }) {
   const alertIcon = p.problem?.code === 'provider.noQuotaApi' ? 'info' : 'warning'
   return jsxs('section', { className: 'pl-section', 'aria-labelledby': heading, children: [
     jsxs('div', { className: 'pl-section-head', children: [
-      jsxs('div', { className: 'pl-identity', children: [h('span', { className: 'pl-mark', 'aria-hidden': true, children: { 'openai-codex': '>_', anthropic: 'Cl', 'antigravity-subscription-directsdk': 'Ag', 'google-ai-ultra': 'G', deepseekv4pro: 'ds', zai: 'Z', venice:'V', openrouter:'OR', copilot:'GH' }[p.id] }), jsxs('div', { children: [h('h2', { id: heading, children: p.name }), h('div', { className: 'pl-plan', children: plan })] })] }),
+      jsxs('div',{className:'pl-identity',children:[h(ProviderMark,{id:p.id}),jsxs('div',{children:[h('h2',{id:heading,children:p.name}),h('div',{className:'pl-plan',children:plan})]})]}),
       jsxs('div', { className: 'pl-status', children: [p.status === 'ok' && h('span', { className: 'pl-status-dot' }), status] })
     ] }),
     (p.problem || p.error) && jsxs('div', { className: 'pl-alert', role: 'status', children: [h(Codicon, { name: alertIcon }), jsxs('div', { children: [p.status === 'stale' && h('strong', { children: tools.t('quota.staleNotice') }), localizedError(p.problem, p.error, tools)] })] }),
-    ...Array.from(groups, ([group, windows]) => jsxs('div', { className: 'pl-group', children: [h('h3', { className: 'pl-group-title', children: group }), h('div', { className: 'pl-windows', children: windows.map(w => h(Meter, { value: w, tools, providerId: p.id }, w.id)) })] }, group)),
+    p.limit_reached && p.status==='ok' && h('p',{className:'pl-limit',children:tools.t('gauges.exhausted')}),
+    groups.size > 0 && jsxs('div',{className:'pl-instrument',children:[dial,
+      h('div',{className:'pl-lanes',children:Array.from(groups, ([group, windows]) => jsxs('div', { className:'pl-group', children:[
+        h('h3', { className:'pl-group-title',children:group }),
+        h('div',{ className:'pl-windows',children:windows.map(w=>h(Meter, {value:w, tools, providerId:p.id, direction, status:p.status},w.id))})
+      ]},group))})
+    ]}),
     listedFacts.length > 0 && h('dl', { className: 'pl-facts', children: listedFacts.map((fact, i) => h(Fact, { fact, tools }, i)) }),
     resetLinks.length > 0 && h('div', { className: 'pl-facts', children: resetLinks.map(url => h(ResetLink, { url, ctx, tools }, url)) }),
     jsxs('div', { className: 'pl-source', children: [p.source && h('span', { children: tools.t('quota.source', p.source) }), p.fetched_at && h('time', { dateTime: p.fetched_at, children: tools.t('quota.fetchedAt', tools.dateTime.format(new Date(p.fetched_at))) }), p.url && ctx.os?.openExternal && h(Button, { variant: 'link', size: 'inline', onClick: () => ctx.os.openExternal(p.url), children: tools.t('quota.openProvider') })] })
@@ -1121,19 +1149,7 @@ function ModelTable({ rows, tasks = false, tools }) {
   ] }) })
 }
 
-function SessionRows({ session: s, tools }) {
-  const [open, setOpen] = useState(false)
-  const row = s.summary
-  const titleMissing = s.title_missing === true || (s.title_missing == null && s.title === 'Sessão sem título')
-  const title = titleMissing ? tools.t('history.untitledSession') : s.title
-  return [jsxs('tr', { children: [
-    jsxs('td', { children: [h('div', { className: 'pl-session-title', children: title }), h('div', { className: 'pl-session-id', children: `${s.session_id} · ${s.source}` }), h('div', { className: 'pl-session-models', children: [...new Set(s.models.map(m => modelName(m, tools)))].map(name => h('span', { children: name }, name)) }), h(Button, { variant: 'link', size: 'inline', 'aria-expanded': open, 'aria-controls': `pl-detail-${s.session_id}`, onClick: () => setOpen(v => !v), children: open ? tools.t('history.hideDetails') : tools.t('history.showModelsTasks') })] }),
-    jsxs('td', { className: 'pl-numeric', children: [tools.number.format(row.total_tokens), h('div', { className: 'pl-submeasure', children: tools.t('history.inputOutput', tools.number.format(row.input_tokens + row.cache_read_tokens + row.cache_write_tokens), tools.number.format(row.output_tokens)) })] }),
-    h('td', { className: 'pl-numeric', children: tools.number.format(row.api_call_count ?? row.calls ?? 0) }),
-    h('td', { children: costText(row, tools) }),
-    h('td', { title: tools.t('history.creditsTooltip'), children: '—' })
-  ] }, s.session_id), open && h('tr', { className: 'pl-detail-row', id: `pl-detail-${s.session_id}`, children: jsxs('td', { colSpan: 5, children: [h(ModelTable, { rows: s.models, tasks: true, tools }), h('p', { className: 'pl-note', children: tools.t('history.footnotes') })] }) }, `${s.session_id}-details`)]
-}
+
 function UsageHistory({ ctx, provider, profile, connection, tools }) {
   const [search, setSearch] = useState('')
   const [needle, setNeedle] = useState('')
@@ -1180,7 +1196,7 @@ function UsageHistory({ ctx, provider, profile, connection, tools }) {
       coverage.unattributed_main_tokens_in_profile > 0 && h('p', { className: 'pl-history-warning', children: tools.t('history.unattributed', ...numberArguments(coverage.unattributed_main_tokens_in_profile, tools)) }),
       coverage.legacy_sessions > 0 && h('p', { className: 'pl-note', children: tools.t('history.legacySessions', ...numberArguments(coverage.legacy_sessions, tools)) }),
       byModel.length > 0 && jsxs('details', { className: 'pl-model-details pl-model-summary', children: [h('summary', { children: tools.t('history.modelSummary', ...numberArguments(byModel.length, tools)) }), h(ModelTable, { rows: byModel, tools })] }),
-      d.sessions.length > 0 ? h('div', { className: 'pl-table-wrap', tabIndex: 0, role: 'region', 'aria-label': tools.t('history.aria.sessions'), children: jsxs('table', { className: 'pl-table', children: [h('thead', { children: h('tr', { children: [tools.t('history.columns.sessionModels'), tools.t('history.columns.tokens'), tools.t('history.columns.calls'), tools.t('history.columns.costUsd'), tools.t('history.columns.credits')].map(label => h('th', { scope: 'col', children: label }, label)) }) }), h('tbody', { children: d.sessions.map(s => h(SessionRows, { session: s, tools }, s.session_id)) })] }) }) : h('p', { className: 'pl-empty', children: needle || modelFilter ? tools.t('history.noFilteredSessions') : tools.t('history.noProviderUsage') }),
+      d.sessions.length > 0 ? h(SessionLedger,{sessions:d.sessions,tools}) : h('p', { className: 'pl-empty', children: needle || modelFilter ? tools.t('history.noFilteredSessions') : tools.t('history.noProviderUsage') }),
       jsxs('div', { className: 'pl-pagination', children: [h('span', { children: d.total_sessions
         ? tools.t('history.range', ...numberArguments(offset + 1, tools), ...numberArguments(Math.min(offset + d.sessions.length, d.total_sessions), tools), ...numberArguments(d.total_sessions, tools))
         : tools.t('history.zeroSessions', ...numberArguments(0, tools)) }), jsxs('div', { className: 'pl-pagination-actions', children: [h(Button, { variant: 'secondary', size: 'sm', disabled: offset === 0 || query.isFetching, onClick: () => setOffset(Math.max(0, offset - 25)), children: tools.t('history.previous') }), h(Button, { variant: 'secondary', size: 'sm', disabled: !d.has_more || query.isFetching, onClick: () => setOffset(offset + 25), children: tools.t('history.next') })] })] }),
@@ -1555,6 +1571,18 @@ function useTrackedChatProvider(ctx, queryClient, profile, connection) {
   return selection
 }
 
+function gaugeItems(displayProviders, settings, activeProviderId, model, tools, now) {
+  const pinned = settings.mode === 'selected'
+  const ids = pinned ? settings.selected : activeProviderId ? [activeProviderId] : []
+  const providers = ids.flatMap(id => {
+    const row = displayProviders.find(p => p.id === id)
+    if (row) return visibleAccounts(row, settings, tools)
+    return pinned ? [{ id, name: id, windows: [], facts: [], status: 'unavailable' }] : []
+  })
+  return providers.map(p => gaugeModel(p, model, settings, tools, now))
+    .filter(item => pinned || item.provider.alias || item.headline !== '—')
+}
+
 export function StatusGaugeRoot({ ctx }) {
   const tools = useLocaleTools()
   const profile = useValue(host.state.profile) || 'default'
@@ -1576,15 +1604,8 @@ export function StatusGaugeRoot({ ctx }) {
   const displayProviders = useQuotaProviders(query, shouldQuery)
   const activeProviderId = normalizeSessionProvider(chatSelection?.provider, displayProviders, chatSelection?.baseUrl)
   const now = Date.now()
-  const ids = pinned ? settings.selected : activeProviderId ? [activeProviderId] : []
-  const providers = ids.flatMap(id => {
-    const row = displayProviders.find(p => p.id === id)
-    if (row) return visibleAccounts(row, settings, tools)
-    return pinned ? [{ id, name: id, windows: [], facts: [], status: 'unavailable' }] : []
-  })
   const model = !pinned && (chatSelection?.model || host.state.model?.get?.()) || ''
-  const items = providers.map(p => gaugeModel(p, model, settings, tools, now))
-    .filter(item => pinned || item.provider.alias || item.headline !== '—')
+  const items = gaugeItems(displayProviders, settings, activeProviderId, model, tools, now)
   const common = { ctx, query, profile, connection, tools, now, model, settings }
   const [rootNode, setRootNode] = useState(null)
   const [fit, setFit] = useState({ count: Infinity, tight: false, left: 0 })
@@ -1644,7 +1665,7 @@ export function StatusGaugeRoot({ ctx }) {
   ] })
 }
 
-function StatusGaugeSettings({ connection, profile, tools, providers }) {
+function StatusGaugeSettings({ connection, profile, tools, providers, preview }) {
   const preferences = useValue(statusBarPreferenceAtom)
   const enabled = statusBarEnabledForScope(preferences, connection, profile)
   const settings = gaugeSettings(preferences, connection, profile)
@@ -1666,7 +1687,7 @@ function StatusGaugeSettings({ connection, profile, tools, providers }) {
     const visible = rows.filter(row => !options.hidden.includes(row.account_key))
     const fallback = visible.find(row => row.account_key === options.fallback) || visible[0]
     if (rows.length === 1 && !settings.accounts[id]) return null
-    return jsxs('details', { className: 'pl-accounts', children: [
+    return jsxs('details', { className: 'pl-accounts', open:true, children: [
       h('summary', { children: tools.t('gauges.manage', provider.name, tools.number.format(rows.length)) }),
       choice(id, t('display'), ['grouped','separate'], options.mode, mode => save({mode})),
       ...rows.map(row => {
@@ -1695,29 +1716,321 @@ function StatusGaugeSettings({ connection, profile, tools, providers }) {
   const label = t('enable')
   return jsxs('section', { className: 'pl-gauge-settings', 'aria-labelledby': 'pl-statusbar-title', children: [
     jsxs('div',{className:'pl-setting-line',children:[
-      h('h2', { id:'pl-statusbar-title',children:tools.t('statusBar.title') }),
+      h('h2', { id:'pl-statusbar-title',children:tools.t('usage.preview') }),
       h(Switch,{checked:enabled,'aria-label':label,onCheckedChange:checked=>setStatusBarPreference(connection,profile,checked)})
     ]}),
+    preview,
     choice('mode', t('show'), ['active','selected'], settings.mode, mode => update({mode})),
     choice('style', t('style'), ['bars','rings'], settings.style, style => update({style})),
-    choice(settings.style, t(settings.style), ['used','remaining'], settings[settings.style], value => update({[settings.style]:value})),
+    choice(settings.style, tools.t(settings.style==='rings'?'usage.ringMetric':'usage.barMetric'), ['used','remaining'], settings[settings.style], value => update({[settings.style]:value})),
+    settings.mode === 'selected' && jsxs('div', {className:'pl-pair pl-pickhead', children:[
+      h('h2',{children:tools.t('usage.providers')}),
+      h('button',{type:'button',className:'pl-text-action',onClick:()=>update({selected:settings.selected.length?[]:ids}),
+        children:tools.t(settings.selected.length?'usage.clear':'usage.selectAll')})
+    ]}),
     settings.mode === 'selected' && h('div', {className:'pl-picks', children: ids.map(id=>{
       const label = providers.find(p=>p.id===id)?.name || id
-      return jsxs('label',{children:[h(Switch, { checked:settings.selected.includes(id), 'aria-label':label,
-        'data-gauge-control': `provider.${id}`, onCheckedChange: checked => update({selected:checked ? [...settings.selected,id] : settings.selected.filter(p=>p!==id)}) }),label]},id)
+      return jsxs('label',{children:[h(ProviderMark,{id}),h('span',{children:label}),h(Switch, { checked:settings.selected.includes(id), 'aria-label':label,
+        'data-gauge-control': `provider.${id}`, onCheckedChange: checked => update({selected:checked ? [...settings.selected,id] : settings.selected.filter(p=>p!==id)}) })]},id)
     })}),
     ...providers.map(accounts),
     h('p', { className: 'pl-gauge-note', children: t('note') })
   ] })
 }
 
-function AccountPanels({ provider, connection, profile, tools, ctx }) {
-  const settings = gaugeSettings(useValue(statusBarPreferenceAtom),connection,profile)
-  const options = accountOptions(settings.accounts[provider.id])
-  const rows = accountRows(provider, options, tools)
-  return rows.map(p => h(Provider, { ctx, tools, provider: p.alias && (rows.length > 1 || options.aliases[p.account_key])
-    ? { ...p, name: `${p.name} · ${p.alias}` } : p }, p.account_key || p.id))
+// BEGIN generated Usage UI — edit src/usage.tsx and src/usage.css; npm run build
+const usageCSS = `
+/* Native Desktop tokens; do not leak styles into host or portalled SDK controls. */
+.pl-page{--pl-edge:var(--ui-stroke-tertiary);--pl-muted:var(--ui-text-secondary);--pl-surface:var(--ui-bg-quaternary);font-variant-numeric:tabular-nums}
+.pl-page .pl-content{padding:clamp(16px,4.4cqw,46px);overflow-wrap:anywhere;box-sizing:border-box}
+.pl-page :where(.pl-summary,.pl-mast button,.pl-rail button,.pl-accounts-tabs button,.pl-text-action,.pl-options button,.pl-acct button){appearance:none;font:inherit;color:inherit;text-align:start;cursor:pointer;border:0;background:none;padding:0;min-width:0}
+.pl-page button:focus-visible,.pl-page summary:focus-visible{outline:2px solid var(--ui-text-primary);outline-offset:1px}
+.pl-page button:disabled{opacity:.65;cursor:default}
+.pl-page :is(.pl-mast,.pl-pair,.pl-actions,.pl-options,.pl-action,.pl-refresh,.pl-accounts-tabs,.pl-rail button,.pl-hint,.pl-preview,.pl-who){display:flex;align-items:center;gap:9px}
+.pl-mast,.pl-pair{justify-content:space-between;flex-wrap:wrap}
+.pl-mast{margin-bottom:10px}.pl-mast h1{margin:0;font-size:clamp(23px,3.5cqw,28px);letter-spacing:-.03em;font-weight:620;line-height:1.25;outline:0}
+.pl-actions{margin-inline-start:auto}
+.pl-page .pl-action,.pl-page .pl-refresh,.pl-page .pl-rail button,.pl-page .pl-accounts-tabs button{padding:7px 11px;min-height:32px;gap:7px;border-radius:7px;font-size:13px}
+.pl-page .pl-action{background:var(--pl-surface);border:1px solid var(--ui-stroke-secondary);font-weight:550}
+.pl-page .pl-refresh{color:var(--pl-muted)}
+.pl-page :is(.pl-action,.pl-refresh,.pl-accounts-tabs button,.pl-rail button,.pl-summary,.pl-picks label):hover{background:var(--chrome-action-hover,var(--pl-surface))}
+.pl-page .pl-meta{gap:5px 14px;padding-bottom:24px}
+.pl-cluster h2,.pl-page .pl-gauge-settings h2{font-size:16px;letter-spacing:-.015em;font-weight:590;margin:0}
+.pl-page .pl-options{padding:3px;gap:2px;background:var(--pl-surface);border-radius:9px;max-width:100%;flex-wrap:wrap}
+.pl-page .pl-options button{color:var(--pl-muted);font-size:12px;padding:6px 11px;border-radius:6px;line-height:1.3;font-weight:520}
+.pl-page .pl-options button:hover{color:var(--ui-text-primary)}
+.pl-page :is(.pl-options,.pl-acct) button[aria-pressed=true]{background:var(--ui-text-primary);color:var(--ui-bg-primary,var(--theme-background-seed))}
+.pl-page .pl-brand{flex:none;color:var(--ui-text-primary)}
+.pl-page [data-brand="openai-codex"]{color:var(--ui-green)}.pl-page [data-brand="anthropic"]{color:var(--ui-orange,var(--ui-yellow))}
+.pl-page [data-brand="antigravity-subscription-directsdk"],.pl-page [data-brand="zai"]{color:var(--ui-accent)}
+.pl-page [data-brand="copilot"]{color:var(--ui-purple,var(--ui-accent))}.pl-page [data-brand="venice"]{color:var(--ui-blue,var(--ui-accent))}
+.pl-page .pl-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.pl-cluster+.pl-cluster{margin-top:25px}.pl-cluster>.pl-pair{padding-bottom:9px}
+.pl-cluster:not([data-kind=plans])>.pl-pair,.pl-columns{border-bottom:1px solid var(--pl-edge)}
+.pl-summary,.pl-columns{display:grid;grid-template-columns:minmax(134px,1.1fr) repeat(2,minmax(0,1fr)) minmax(78px,.58fr) 16px;align-items:center;gap:10px clamp(16px,3.8cqw,50px)}
+.pl-columns{color:var(--pl-muted);font-size:12px;padding:4px 0 9px}.pl-columns span:last-child{text-align:end}
+.pl-columns span:is(:nth-child(2),:nth-child(3)):before{content:'';display:inline-block;width:7px;height:7px;margin-inline-end:7px;border-radius:50%;background:var(--ui-accent)}
+.pl-columns span:nth-child(2):before{background:var(--ui-green)}
+.pl-page .pl-summary{width:100%;min-height:clamp(66px,7.1cqw,76px);padding:12px 0;border-bottom:1px solid var(--pl-edge);font-size:14px;line-height:1.4}
+.pl-who{grid-column:1;grid-row:1;min-width:0}.pl-who>span{min-width:0}.pl-who b{font-size:15px;letter-spacing:-.015em;font-weight:560}
+.pl-summary small,.pl-no-reading,.pl-extra>span:first-child{display:block;color:var(--pl-muted);font-size:12px;line-height:1.4}
+.pl-who small,.pl-sum-amount small{margin-top:3px}.pl-reading{display:grid;min-width:0;gap:7px;align-items:end}
+.pl-reading>.pl-pair{align-items:baseline;gap:2px 6px}.pl-summary strong{font-size:16px;font-weight:575;letter-spacing:-.015em}
+.pl-stripe{height:7px;background:var(--pl-surface);border-radius:2px;overflow:hidden;mask:repeating-linear-gradient(to right,black 0 calc(5% - 1.5px),transparent calc(5% - 1.5px) 5%)}
+.pl-stripe i{display:block;height:100%;transition:width .3s ease-out}
+.pl-sum-amount{grid-column:4;grid-row:1;text-align:end}.pl-arrow{grid-column:5;grid-row:1;text-align:end}
+.pl-arrow,.pl-absent,.pl-sum-amount:empty{color:var(--pl-muted)}
+.pl-extra,.pl-no-reading{grid-column:2/4}.pl-extra{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:clamp(16px,3.8cqw,50px)}
+.pl-page .pl-limit{color:var(--ui-text-primary);font-weight:600}.pl-page .pl-limit:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ui-red);margin-inline-end:6px}
+.pl-page [data-kind]:not([data-kind=plans]) .pl-summary{min-height:48px;padding-block:10px;grid-template-columns:minmax(128px,1fr) minmax(0,2fr) 16px}
+.pl-cluster:not([data-kind=plans]) .pl-who b{font-size:14px}.pl-cluster:not([data-kind=plans]) .pl-brand{width:19px}
+.pl-cluster:not([data-kind=plans]) .pl-sum-amount{display:flex;align-items:baseline;gap:8px 20px;justify-content:flex-end;flex-wrap:wrap;grid-column:2}
+.pl-cluster:not([data-kind=plans]) .pl-sum-amount strong{font-size:14px}.pl-cluster:not([data-kind=plans]) .pl-arrow{grid-column:3}
+.pl-cluster .pl-sum-amount:empty{display:none}.pl-no-reading{grid-column:2;grid-row:1;text-align:end}
+.pl-page .pl-hint{font-size:12px;color:var(--pl-muted);line-height:1.5;margin:16px 0}
+.pl-page .pl-footer{margin-top:20px;max-width:100%;font-size:12px;color:var(--pl-muted)}
+
+/* Focus: provider navigation and local history stay independent of login quota. */
+.pl-workspace{display:grid;grid-template-columns:clamp(158px,18cqw,210px) minmax(0,1fr);gap:clamp(22px,3.2cqw,42px)}
+.pl-page .pl-rail{display:flex;flex-direction:column;gap:3px;padding-inline-end:14px;border-inline-end:1px solid var(--pl-edge)}
+.pl-page .pl-rail button{color:var(--pl-muted);gap:10px}.pl-rail svg,.pl-picks svg.pl-brand{width:17px;height:17px}
+.pl-page :is(.pl-rail,.pl-accounts-tabs) [aria-pressed=true]{background:var(--pl-surface);font-weight:590;color:var(--ui-text-primary)}
+.pl-page .pl-detail,.pl-page .pl-lanes{min-width:0}.pl-page .pl-section{margin-top:14px;padding:19px 0 22px}
+.pl-page .pl-accounts-tabs{flex-wrap:wrap;gap:4px}.pl-page .pl-accounts-tabs button{min-width:28px}.pl-page .pl-section-head{margin-bottom:12px;flex-wrap:wrap}
+.pl-instrument{display:flex;gap:clamp(22px,4cqw,52px);align-items:center}.pl-lanes{flex:1}
+.pl-page .pl-windows{grid-template-columns:minmax(0,1fr);gap:18px}.pl-page .pl-window-top{margin-bottom:7px;flex-wrap:wrap;gap:4px 10px}
+.pl-page .pl-measure,.pl-page .pl-renewal{margin-top:6px;font-size:12px;gap:2px 10px;flex-wrap:wrap}
+.pl-page .pl-renewal time{display:inline;margin-inline-start:6px;font-size:12px;color:var(--pl-muted)}
+.pl-page .pl-group-title{font-size:12px;margin-bottom:8px}.pl-page .pl-rest{font-size:19px}.pl-page .pl-group+.pl-group{margin-top:16px}
+.pl-dial{position:relative;width:clamp(148px,19cqw,212px);flex:none}.pl-dial>svg:first-child{display:block;width:100%}
+.pl-dial .pl-brand{position:absolute;inset:0;margin:auto;width:24%;height:24%}
+.pl-page .pl-facts{border-top:1px solid var(--pl-edge);padding-top:16px;gap:12px 28px}
+.pl-page .pl-fact dd{font-size:16px}.pl-page .pl-source,.pl-page .pl-note,.pl-page .pl-gauge-note{color:var(--pl-muted);font-size:12px}
+.pl-page .pl-history{min-width:0}.pl-page .pl-history h2{font-size:17px}.pl-page .pl-history-controls{flex-wrap:wrap}
+
+.pl-provider-select{display:none}
+.pl-provider-select .pl-select-trigger{width:100%}
+/* Status bar editor */
+.pl-page .pl-gauge-settings{max-width:730px;margin-inline:auto;padding-top:14px}
+.pl-page .pl-setting-line{margin:0;padding:12px 0;border-bottom:1px solid var(--pl-edge);font-size:14px}
+.pl-page .pl-preview{font-size:12px;color:var(--pl-muted);flex-wrap:wrap;gap:6px 14px;padding:10px 12px;min-height:42px;background:var(--pl-surface);border:1px solid var(--ui-stroke-secondary);border-radius:8px}
+.pl-preview .pl-status-chip{color:var(--ui-text-primary);display:inline-flex;align-items:center;gap:5px;cursor:default;white-space:normal;flex-wrap:wrap;min-width:0;height:auto;font-size:12px;padding:3px 0}
+.pl-page .pl-pickhead{margin-top:23px}.pl-page .pl-text-action{color:var(--ui-text-primary);font-size:13px;padding:5px 9px;border:1px solid var(--ui-stroke-secondary);border-radius:6px}
+.pl-page .pl-picks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,187px),1fr));gap:8px;margin:10px 0 24px}
+.pl-page .pl-picks label{border:1px solid var(--pl-edge);padding:10px;gap:9px;border-radius:8px;font-size:13px;cursor:pointer;flex-wrap:nowrap;min-width:0}
+.pl-picks label:has([aria-checked=true]){background:var(--pl-surface)}.pl-picks label>span{flex:1;min-width:0}
+.pl-page .pl-accounts{padding:16px 0}.pl-accounts summary{font-size:15px;font-weight:570}
+.pl-page .pl-acct{margin:10px 0;font-size:13px}.pl-page .pl-acct input{max-width:270px}
+@container (max-width:840px){
+  .pl-workspace{display:block}.pl-page .pl-rail{border:0;padding:0 0 12px;flex-direction:row;flex-wrap:wrap;margin-bottom:15px;border-bottom:1px solid var(--pl-edge)}
+  .pl-page .pl-rail button{font-size:12px;gap:7px;padding:6px 8px}.pl-instrument{gap:20px}
+  .pl-summary,.pl-columns{column-gap:16px}.pl-extra{gap:16px}.pl-page .pl-stripe{mask:repeating-linear-gradient(to right,black 0 calc(10% - 1.5px),transparent calc(10% - 1.5px) 10%)}
 }
+@container (max-width:640px){
+  .pl-mast .pl-refresh span:not(.codicon){display:none}.pl-mast .pl-refresh{min-width:32px;justify-content:center}.pl-page .pl-content{padding:16px}
+  .pl-page .pl-meta{padding-bottom:18px}.pl-summary,.pl-columns{grid-template-columns:minmax(98px,1.1fr) repeat(2,minmax(0,1fr)) minmax(64px,.65fr) 12px;column-gap:10px}
+  .pl-page .pl-who{gap:7px}.pl-who .pl-brand{width:18px}.pl-who b{font-size:14px}.pl-summary strong{font-size:15px}.pl-page .pl-action{padding:6px 9px}
+  .pl-page .pl-picks{grid-template-columns:repeat(2,minmax(0,1fr))}.pl-page .pl-picks label{gap:6px;padding:8px;font-size:12px}
+  .pl-page .pl-mast,.pl-page .pl-actions{gap:5px}.pl-page .pl-hint{align-items:flex-start}
+}
+@container (max-width:505px){
+  .pl-page .pl-columns,.pl-cluster[data-kind=plans] .pl-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px}
+  .pl-cluster[data-kind=plans] .pl-arrow,.pl-columns span:first-child,.pl-columns span:last-child{display:none}
+  .pl-page .pl-mast h1{font-size:21px}.pl-mast>.pl-action+h1{display:none}.pl-mast .pl-refresh{padding:5px}
+  .pl-summary .pl-sum-amount{grid-column:2;grid-row:1}.pl-summary .pl-reading{gap:5px}.pl-summary .pl-extra{grid-column:1/-1}
+  .pl-reading .pl-pair small{font-size:11.5px}.pl-summary .pl-stripe{height:6px}.pl-columns{padding-top:1px}
+  .pl-page .pl-instrument{flex-direction:column;align-items:center}.pl-page .pl-lanes{width:100%}
+  .pl-page .pl-rest,.pl-page .pl-fact dd{font-size:16px}.pl-page .pl-detail .pl-track{height:5px}
+  .pl-page .pl-pair{gap:6px}.pl-page .pl-options button{padding:5px 8px}.pl-page .pl-acct{gap:6px}
+  .pl-page .pl-picks label{flex-wrap:wrap}.pl-page .pl-acct input{width:100%}
+}
+@media(prefers-reduced-motion:reduce){.pl-page .pl-stripe i,.pl-page .pl-fill{transition:none}}
+/* Relative lengths are page-local; the totals strip above covers all matches. */
+.pl-ledger{margin-top:18px;max-width:100%}
+.pl-ledger>.pl-pair,.pl-session-data,.pl-ledger small{color:var(--pl-muted);font-size:12px}
+.pl-ledger>.pl-pair{padding-bottom:8px}.pl-ledger details{border-top:1px solid var(--pl-edge);min-width:0}
+.pl-ledger summary{display:flex;align-items:center;gap:10px;padding:12px 0;font-size:14px;cursor:pointer;list-style:none}
+.pl-ledger summary:hover{background:var(--chrome-action-hover,var(--pl-surface))}
+.pl-ledger summary::-webkit-details-marker{display:none}.pl-ledger details[open] summary>.codicon{transform:rotate(90deg)}
+.pl-ledger summary small{display:block;margin-top:4px}.pl-ledger summary b{font-weight:530;min-width:80px;text-align:end}
+.pl-ledger .pl-relative{margin-inline-start:auto;flex:0 1 20%;height:5px;border-radius:3px;background:var(--pl-surface);overflow:hidden}
+.pl-relative i{height:100%;background:var(--ui-accent);display:block}
+.pl-session-data{display:flex;flex-wrap:wrap;gap:6px 20px;margin-bottom:10px}
+.pl-ledger .pl-note{margin-bottom:20px}.pl-page .pl-history-tools{flex-wrap:wrap}
+.pl-history .pl-search,.pl-search input{min-width:0;width:100%}.pl-page .pl-detail .pl-group-title{margin-top:6px}
+.pl-page .pl-preview{position:sticky;top:0;z-index:1;background:var(--ui-bg-primary,var(--theme-background-seed));margin:6px 0}
+.pl-preview .pl-status-chip-percent,.pl-preview .pl-status-chip-value{color:var(--ui-text-primary)}
+@container (max-width:620px){
+ .pl-ledger .pl-relative{display:none}.pl-ledger summary b{margin-inline-start:auto;min-width:0;white-space:nowrap}
+ .pl-page .pl-history-top{flex-wrap:wrap}.pl-page .pl-history-top .pl-description{display:none}
+ .pl-page .pl-rail{display:none}.pl-page .pl-provider-select{display:block;max-width:100%;margin-bottom:15px}
+  .pl-page .pl-detail .pl-section-head{margin-bottom:6px}.pl-page .pl-instrument{gap:12px}
+ .pl-page .pl-dial{width:140px}.pl-page .pl-group+.pl-group{margin-top:12px}
+}
+`
+function reportRows(p, { settings, tools }) {
+    const options = accountOptions(settings.accounts[p.id]);
+    return accountRows(p, options, tools).map(row => row.account_key && p.accounts?.length === 1 && !options.aliases[row.account_key]
+        ? { ...row, alias: undefined } : row);
+}
+function readout(row, tools) {
+    const facts = row.facts || [];
+    const credit = row.id === 'openai-codex' && facts.find(f => f.unit_code === 'codex_credit' || f.display?.label?.code === 'fact.additionalCredits');
+    const balances = facts.filter(f => f !== credit && (f.headline || row.id === 'venice') && numeric(f.value) !== null).map(f => {
+        const text = amount(f.value, f.unit, tools, f.unit_code, f.currency_code, f.decimal_places);
+        return f.scope === 'key' ? tools.t('gauges.keyLimit', text) : text;
+    });
+    return { row, lanes: row.windows || [], credit: credit ? creditText(credit, tools) : null, balances };
+}
+function shownPercent(w, dir) {
+    const used = numeric(w.used_percent);
+    return used === null || w.unlimited ? null : dir === 'used' ? used : Math.max(0, 100 - used);
+}
+function laneTone(w) {
+    const used = numeric(w.used_percent) ?? 0;
+    return used >= 100 ? 'var(--ui-red)' : used >= 80 ? 'var(--ui-orange,var(--ui-yellow))' : w.period_seconds === FIVE_HOURS ? 'var(--ui-green)' : 'var(--ui-accent)';
+}
+function timedLabel(w, tools, short = false) {
+    const end = Date.parse(w.reset_at || '');
+    if (!Number.isFinite(end))
+        return short ? '—' : tools.t('statusBar.resetUnknown');
+    const left = end - Date.now();
+    if (left <= 0)
+        return tools.t('statusBar.resetPending');
+    const time = compactDuration(left / 1000, tools);
+    if (w.rolling)
+        return tools.t('statusBar.nextRefreshIn', time);
+    return short ? time : tools.t('statusBar.resetIn', time);
+}
+function ProviderMark({ id }) {
+    let icon;
+    switch (id) {
+        case 'openai-codex':
+            icon = jsxs("g", { children: [h("path", { d: "M1.8 9.3 6.7 2.8h10.6l4.9 6.5v5.4l-4.9 6.5H6.7l-4.9-6.5z" }), h("path", { d: "m7 8.6 3.6 3.4L7 15.4M13 15.4h4" })] });
+            break;
+        case 'anthropic':
+            icon = h("g", { children: Array.from({ length: 13 }, (_, k) => h("path", { d: `M12 12L${11.5 + (k % 3) * .47} ${k % 3 === 0 ? 1.1 : 2}`, strokeWidth: k % 2 ? 2.6 : 2.2, transform: 'rotate(' + k * 360 / 13 + ' 12 12)' }, k)) });
+            break;
+        case 'antigravity-subscription-directsdk':
+            icon = h("path", { fill: "currentColor", stroke: "none", d: "M12 0Q13.3 10.7 24 12Q13.3 13.3 12 24Q10.7 13.3 0 12Q10.7 10.7 12 0" });
+            break;
+        case 'copilot':
+            icon = jsxs("g", { children: [h("path", { d: "M4 11v6q8 6 16 0v-6M4 12 2 13v3l2 1M20 12l2 1v3l-2 1M8.6 14.3v1.3M15.5 14.3v1.3" }), h("rect", { x: "3.6", y: "4.2", width: "8.1", height: "6.3", rx: "2.6" }), h("rect", { x: "12.3", y: "4.2", width: "8.1", height: "6.3", rx: "2.6" })] });
+            break;
+        case 'openrouter':
+            icon = h("path", { strokeWidth: "2.3", d: "M2 12h3C11 12 12 5 17 5h4m-3-3 3 3-3 3M5 12C11 12 12 19 17 19h4m-3-3 3 3-3 3" });
+            break;
+        case 'venice':
+            icon = h("g", { strokeWidth: "2.6", children: h("path", { d: "m2 5 9 15L21 4M8 4l3.4 6 3.5-6" }) });
+            break;
+        case 'zai':
+            icon = h("path", { strokeWidth: "2.5", d: "M3 5h17L4 19h17M2 10h9M13 14h9" });
+            break;
+        case 'google-ai-ultra':
+            icon = h("g", { strokeWidth: "3", children: h("path", { d: "M19 5a10 10 0 1 0 2 7h-9" }) });
+            break;
+        default: icon = h("path", { d: "M3 18V9m6 9V5m6 13V2m6 16V7" });
+    }
+    return h("svg", { className: "pl-brand", "data-brand": id, width: 22, height: 22, "aria-hidden": "true", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.75", strokeLinejoin: "round", strokeLinecap: "round", children: icon });
+}
+function DirectionPicker({ dir, change, tools }) {
+    return h("div", { className: "pl-options", role: "group", "aria-label": tools.t('usage.direction'), children: ['remaining', 'used'].map(d => h("button", { type: "button", "data-direction": d, "aria-pressed": dir === d, onClick: () => change(d), children: tools.t(d === 'used' ? 'gauges.used' : 'gauges.remainingLabel') }, d)) });
+}
+function SummaryLane({ w, dir, tools, caption }) {
+    const value = shownPercent(w, dir);
+    const text = w.unlimited ? tools.t('quota.unlimited') : value === null ? '—' : pct(value, tools);
+    const end = Date.parse(w.reset_at || '');
+    const hint = [caption, timedLabel(w, tools), Number.isFinite(end) && tools.dateTime.format(end)].filter(Boolean).join(' · ');
+    return jsxs("span", { className: "pl-reading", title: hint, children: [h("span", { className: "pl-sr", children: caption }), jsxs("span", { className: "pl-pair", children: [h("strong", { children: text }), h("small", { children: timedLabel(w, tools, true) })] }), value !== null && h("span", { className: "pl-stripe", role: "meter", "aria-label": caption, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, Math.max(0, value)), "aria-valuetext": tools.t(dir === 'used' ? 'statusBar.used' : 'gauges.remaining', text), children: h("i", { style: { width: Math.min(100, Math.max(0, value)) + '%', background: laneTone(w) } }) })] });
+}
+// Show all distinct scopes. Never sum lanes or pick the healthiest account.
+function OverviewRow({ entry, tools, dir, open }) {
+    const { row: p, lanes, credit, balances } = entry, { t } = tools;
+    const title = [p.alias, providerPlanText(p, tools, '')].filter(Boolean).join(' · ');
+    const stale = p.status === 'stale';
+    const primary = selectProviderWindows(p).relevant.filter(w => !w.id?.startsWith('weekly_scoped_'));
+    const pairs = [FIVE_HOURS, SEVEN_DAYS].map(seconds => {
+        const matches = primary.filter(w => w.period_seconds === seconds);
+        return matches.length === 1 ? matches[0] : null;
+    });
+    const extras = lanes.filter(w => !pairs.includes(w));
+    const problem = p.problem || p.error ? localizedError(p.problem, p.error, tools) : null;
+    return jsxs("button", { className: "pl-summary", type: "button", "data-open-provider": p.id, onClick: () => open({ id: p.id, key: p.account_key }), children: [jsxs("span", { className: "pl-who", children: [h(ProviderMark, { id: p.id }), jsxs("span", { children: [h("b", { children: p.name }), title && h("small", { children: title }), stale && jsxs("small", { children: [t('statusBar.freshness.stale'), p.age_seconds != null && ' · ' + compactDuration(p.age_seconds, tools)] }), p.limit_reached && p.status === 'ok' && h("small", { className: "pl-limit", children: t('gauges.exhausted') })] })] }), lanes.length > 0 && pairs.some(Boolean) && pairs.map((w, i) => w ?
+                h(SummaryLane, { w: w, tools: tools, dir: dir, caption: t(i ? 'statusBar.weekly' : 'statusBar.fiveHour') }, i) :
+                h("span", { className: "pl-absent", children: "\u2014" }, i)), extras.map((w, i) => jsxs("span", { className: "pl-extra", children: [h("span", { children: [displayText(w.display?.group, w.group, tools, 'group'), displayText(w.display?.label, w.label, tools, 'window')]
+                            .filter(v => v && v !== '—').join(' · ') }), h(SummaryLane, { w: w, tools: tools, dir: dir, caption: displayText(w.display?.label, w.label, tools, 'window') })] }, i)), !lanes.length && !balances.length && !credit && jsxs("span", { className: "pl-no-reading", children: [t('gauges.unknown'), problem && ' · ' + problem] }), h("span", { className: "pl-sum-amount", children: credit ? jsxs("span", { children: [h("strong", { children: credit }), h("small", { children: t('usage.creditUnit') })] }) :
+                    balances.length ? balances.map((value, i) => h("strong", { children: value }, i)) : lanes.length ? '—' : null }), h("span", { className: "pl-arrow", children: h(Codicon, { name: "chevron-right" }) })] });
+}
+function Overview({ context, dir, open, picker }) {
+    const { providers, tools } = context;
+    const rows = providers.flatMap(p => reportRows(p, context)).map(p => readout(p, tools));
+    const sections = [['plans', rows.filter(r => r.lanes.length)], ['balances', rows.filter(r => !r.lanes.length && (r.credit || r.balances.length))],
+        ['other', rows.filter(r => !r.lanes.length && !r.credit && !r.balances.length)]];
+    return jsxs("section", { className: "pl-overview", "aria-label": tools.t('usage.overview'), children: [sections.map(([kind, list]) => list.length > 0 && jsxs("section", { className: "pl-cluster", "data-kind": kind, children: [jsxs("div", { className: "pl-pair", children: [h("h2", { children: tools.t('usage.' + kind) }), kind === 'plans' && picker] }), kind === 'plans' && jsxs("div", { className: "pl-columns", children: [h("span", { children: tools.t('usage.provider') }), h("span", { children: tools.t('statusBar.fiveHour') }), h("span", { children: tools.t('statusBar.weekly') }), h("span", { children: tools.t('usage.credits') })] }), list.map(entry => h(OverviewRow, { entry: entry, tools: tools, dir: dir, open: open }, entry.row.id + ':' + (entry.row.account_key || '')))] }, kind)), sections[0][1].length > 0 && jsxs("p", { className: "pl-hint", children: [h(Codicon, { name: "clock" }), tools.t('usage.legend')] })] });
+}
+function Dial({ p, dir }) {
+    const lanes = p.windows.filter(w => shownPercent(w, dir) !== null).slice(0, 2);
+    if (!lanes.length)
+        return null;
+    return jsxs("div", { className: "pl-dial", "aria-hidden": "true", children: [jsxs("svg", { viewBox: "0 0 180 180", children: [Array.from({ length: 60 }, (_, i) => h("path", { d: i % 5 ? 'M90 3v3' : 'M90 3v6', stroke: "var(--ui-stroke-primary)", transform: `rotate(${6 * i} 90 90)` }, i)), lanes.map((w, i) => {
+                        const value = Math.min(100, Math.max(0, shownPercent(w, dir) ?? 0));
+                        return jsxs("g", { fill: "none", strokeWidth: 10, transform: "rotate(-90 90 90)", children: [h("circle", { cx: 90, cy: 90, r: 72 - i * 16, stroke: "var(--ui-bg-quaternary)" }), h("circle", { cx: 90, cy: 90, r: 72 - i * 16, stroke: laneTone(w), pathLength: 100, strokeDasharray: `${value} 100`, strokeLinecap: "round", opacity: value ? 1 : 0 })] }, i);
+                    })] }), h(ProviderMark, { id: p.id })] });
+}
+function Focus({ context, target, open, picker, dir }) {
+    const { providers, tools, ctx, connection, profile, settings } = context;
+    const p = providers.find(row => row.id === target.id);
+    if (!p)
+        return null;
+    const accounts = reportRows(p, context);
+    const selected = target.key ? accounts.find(row => row.account_key === target.key) : accounts[0];
+    const pinned = settings.selected.includes(p.id);
+    const pin = () => setGaugeSettings(connection, profile, { selected: pinned ? settings.selected.filter(id => id !== p.id) : [...settings.selected, p.id] });
+    return jsxs("div", { className: "pl-workspace", children: [providers.length > 1 && h("div", { className: "pl-provider-select", children: jsxs(Select, { value: p.id, onValueChange: id => {
+                        const next = providers.find(row => row.id === id);
+                        if (next)
+                            open({ id: next.id, key: reportRows(next, context)[0]?.account_key });
+                    }, children: [h(SelectTrigger, { className: "pl-select-trigger", "aria-label": tools.t('page.providersAria'), children: h(SelectValue, {}) }), h(SelectContent, { children: providers.map(row => h(SelectItem, { className: "pl-select-item", value: row.id, children: row.name }, row.id)) })] }) }), h("nav", { className: "pl-rail", "aria-label": tools.t('page.providersAria'), children: providers.map(row => jsxs("button", { type: "button", "aria-pressed": row.id === p.id, onClick: () => open({ id: row.id, key: reportRows(row, context)[0]?.account_key }), children: [h(ProviderMark, { id: row.id }), row.name] }, row.id)) }), jsxs("div", { className: "pl-detail", children: [jsxs("div", { className: "pl-pair", children: [jsxs("div", { className: "pl-accounts-tabs", children: [(accounts.length > 1 || !selected) && accounts.map(row => h("button", { type: "button", "data-account-key": row.account_key, "aria-pressed": row.account_key === selected?.account_key, onClick: () => open({ id: p.id, key: row.account_key }), children: row.alias }, row.account_key)), h("button", { type: "button", className: "pl-pin", "aria-pressed": pinned, onClick: pin, "aria-label": tools.t('usage.pin', p.name), title: tools.t('usage.pin', p.name), children: h(Codicon, { name: pinned ? 'pinned' : 'pin' }) })] }), !!selected?.windows.length && picker] }), selected ? h(Provider, { provider: selected.alias ? { ...selected, name: p.name + ' · ' + selected.alias } : selected, ctx: ctx, tools: tools, direction: dir, dial: h(Dial, { p: selected, dir: dir }) }) : h("p", { role: "status", children: tools.t('usage.removed') }), accounts.length > 1 && h("p", { className: "pl-hint", children: tools.t('usage.historyScope') }), h(UsageHistory, { ctx: ctx, provider: p.id, connection: connection, profile: profile, tools: tools }, p.id)] })] });
+}
+function Preview({ context: c }) {
+    const { providers, settings, tools, active, model, enabled } = c;
+    const items = enabled ? gaugeItems(providers, settings, active, settings.mode === 'active' ? model : '', tools, Date.now()) : [];
+    return h("div", { className: "pl-preview", "aria-live": "polite", children: items.length === 0 ? tools.t(!enabled ? 'usage.off' : settings.mode === 'active' ? 'usage.noActive' : 'usage.empty') :
+            items.map(item => h("span", { className: "pl-status-chip", title: item.tip, children: h(GaugeFace, { item: item, tools: tools, settings: settings }) }, item.provider.id + ':' + (item.provider.account_key || ''))) });
+}
+function UsageScreen(c) {
+    const { tools, providers, busy, refresh } = c, { t } = tools;
+    const [view, setView] = useState('overview');
+    const [target, setTarget] = useState(null);
+    const [dir, setDir] = useState('remaining');
+    const [page, setPage] = useState(null);
+    const focus = target && providers.some(p => p.id === target.id) ? target : null;
+    const editing = view === 'customize';
+    const open = (next) => { setTarget(next); setView('focus'); };
+    const back = () => { setView('overview'); setTarget(null); };
+    useEffect(() => {
+        if (page) {
+            page.scrollTop = 0;
+            page.querySelector('h1')?.focus({ preventScroll: true });
+        }
+    }, [view, target?.id]);
+    const picker = h(DirectionPicker, { tools: tools, dir: dir, change: setDir });
+    return h("div", { className: "pl-page", ref: setPage, children: jsxs("div", { className: "pl-content", children: [jsxs("header", { className: "pl-mast", children: [focus && !editing && jsxs("button", { className: "pl-action", type: "button", "data-overview": "", onClick: back, children: [h(Codicon, { name: "arrow-left" }), t('usage.overview')] }), h("h1", { tabIndex: -1, children: t(editing ? 'statusBar.title' : 'meta.title') }), jsxs("div", { className: "pl-actions", children: [!editing && jsxs("button", { type: "button", className: "pl-refresh", onClick: refresh, disabled: busy, "aria-label": t('action.refresh'), children: [h(Codicon, { name: "refresh" }), h("span", { children: t(busy ? 'action.refreshing' : 'action.refresh') })] }), editing ? jsxs("button", { type: "button", className: "pl-action", "data-done": "", onClick: () => setView(focus ? 'focus' : 'overview'), children: [h(Codicon, { name: "check" }), t('usage.done')] }) :
+                                    jsxs("button", { type: "button", className: "pl-action", "data-customize": "", onClick: () => setView('customize'), children: [h(Codicon, { name: "settings-gear" }), t('usage.customize')] })] })] }), c.meta, c.notices, editing ? h(StatusGaugeSettings, { ...c, preview: h(Preview, { context: c }) }) :
+                    providers.length > 0 && (focus ? h(Focus, { context: c, target: focus, open: open, dir: dir, picker: picker }) :
+                        h(Overview, { context: c, dir: dir, open: open, picker: picker })), !editing && h("footer", { className: "pl-footer", children: c.footer })] }) });
+}
+function SessionLedger({ sessions, tools }) {
+    const { t, number } = tools;
+    const peak = Math.max(1, ...sessions.map(s => s.summary.total_tokens));
+    return jsxs("section", { className: "pl-ledger", "aria-label": t('history.aria.sessions'), children: [jsxs("div", { className: "pl-pair", children: [h("span", { children: t('history.columns.sessionModels') }), h("span", { children: t('history.columns.tokens') })] }), sessions.map(s => {
+                const row = s.summary;
+                const untitled = s.title_missing === true || (s.title_missing == null && s.title === 'Sessão sem título');
+                const models = [...new Set(s.models.map(m => modelName(m, tools)))];
+                return jsxs("details", { children: [jsxs("summary", { children: [h(Codicon, { name: "chevron-right" }), jsxs("span", { children: [untitled ? t('history.untitledSession') : s.title, h("small", { children: models.join(' · ') })] }), h("span", { className: "pl-relative", title: t('usage.relative'), "aria-hidden": "true", children: h("i", { style: { width: 100 * row.total_tokens / peak + '%' } }) }), h("b", { children: number.format(row.total_tokens) })] }), jsxs("div", { className: "pl-session-data", children: [jsxs("span", { children: [s.session_id, " \u00B7 ", s.source] }), h("span", { children: t('history.inputOutput', number.format(row.input_tokens + row.cache_read_tokens + row.cache_write_tokens), number.format(row.output_tokens)) }), jsxs("span", { children: [t('history.columns.calls'), ": ", number.format(row.api_call_count ?? row.calls ?? 0)] }), jsxs("span", { children: [t('history.columns.costUsd'), ": ", costText(row, tools)] }), jsxs("span", { title: t('history.creditsTooltip'), children: [t('history.columns.credits'), ": ", t('history.notRecorded')] })] }), h(ModelTable, { rows: s.models, tasks: true, tools: tools }), h("p", { className: "pl-note", children: t('history.footnotes') })] }, s.session_id);
+            })] });
+}
+// END generated Usage UI
 
 export function QuotaPage({ ctx }) {
   const tools = useLocaleTools()
@@ -1730,31 +2043,32 @@ export function QuotaPage({ ctx }) {
   const connectionValue = useValue(host.state.connectionId || host.state.profile)
   const connection = hasConnectionState ? connectionValue : null
   const client = useQueryClient()
-  const [preferred, setPreferred] = useState('')
   const query = useQuery(quotaQueryOptions(ctx, connection, profile))
   const providers = useQuotaProviders(query)
   const chatSelection = useValue(activeChatProviderAtom)
-  const chatProviderId = normalizeSessionProvider(chatSelection?.provider, providers, chatSelection?.baseUrl)
-  const selected = providers.some(p => p.id === preferred)
-    ? preferred
-    : (chatProviderId && providers.some(p => p.id === chatProviderId) ? chatProviderId : providers[0]?.id || '')
+  const preferences = useValue(statusBarPreferenceAtom)
+  const settings = gaugeSettings(preferences, connection, profile)
+  const active = normalizeSessionProvider(chatSelection?.provider, providers, chatSelection?.baseUrl)
   const count = providers.flatMap(p => p.accounts?.length ? p.accounts : [p]).reduce((n, p) => n + (p.windows?.length || 0), 0)
   const refreshSeconds = query.data?.refresh_seconds || 60
   const refreshMinutes = Math.max(1, Math.round(refreshSeconds / 60))
   const backendMissing = query.error && isBackendUnavailableError(query.error)
-  return jsxs('div', { className: 'pl-page', children: [h('style', { children: CSS }), jsxs('div', { className: 'pl-content', children: [
-    jsxs('header', { className: 'pl-header', children: [jsxs('div', { children: [h('h1', { children: t('meta.title') }), h('p', { className: 'pl-description', children: t('page.subtitle') })] }), jsxs(Button, { variant: 'secondary', size: 'sm', disabled: query.isFetching, onClick: () => { query.refetch(); client.invalidateQueries({ queryKey: ['provider-limits-history', 2, connection, profile] }) }, children: [h(Codicon, { name: 'refresh' }), query.isFetching ? t('action.refreshing') : t('action.refresh')] })] }),
-    jsxs('div', { className: 'pl-meta', children: [jsxs('span', { className: 'pl-profile', children: [h(Codicon, { name: 'account' }), t('page.profile', profile)] }), query.data && h('span', { children: t('page.activeSummary', ...numberArguments(providers.length, tools), ...numberArguments(count, tools)) }), h('span', { children: t('page.autoRefresh', ...numberArguments(refreshMinutes, tools)) })] }),
-    h(StatusGaugeSettings, { connection, profile, tools, providers }),
+  const notices = [
     query.isPending && h('div', { className: 'pl-loading', role: 'status', 'aria-live': 'polite', children: jsxs('div', { children: [t('page.loading'), h('div', { className: 'pl-loading-lines', 'aria-hidden': true, children: [h('span', {}), h('span', {}), h('span', {})] })] }) }),
     (query.error || query.data?.problem || query.data?.error) && jsxs('div', { className: 'pl-alert', role: 'alert', children: [h(Codicon, { name: 'info' }), jsxs('div', { children: [h('strong', { children: backendMissing ? t('error.backendMissingTitle') : t('error.refreshTitle') }), backendMissing ? t('error.backendMissingBody') : localizedError(query.data?.problem, query.data?.error || query.error, tools, 'error.refreshBody')] })] }),
-    !query.isPending && !query.error && !query.data?.problem && !query.data?.error && providers.length === 0 && jsxs('div', { className: 'pl-empty', children: [h(Codicon, { name: 'plug' }), h('h2', { children: t('page.noProvidersTitle') }), h('p', { children: t('page.noProvidersBody') })] }),
-    providers.length > 0 && jsxs(Tabs, { value: selected, onValueChange: setPreferred, children: [
-      h(TabsList, { className: 'pl-tabs-list', 'aria-label': t('page.providersAria'), children: providers.map(p => h(TabsTrigger, { value: p.id, id: `pl-tab-${p.id}`, 'aria-controls': `pl-panel-${p.id}`, children: p.name }, p.id)) }),
-      ...providers.filter(p => p.id === selected).map(p => jsxs('div', { role: 'tabpanel', id: `pl-panel-${p.id}`, 'aria-labelledby': `pl-tab-${p.id}`, tabIndex: 0, children: [h(AccountPanels, { provider: p, connection, profile, ctx, tools }), h(UsageHistory, { ctx, provider: p.id, profile, connection, tools }, `${connection}:${profile}:${p.id}`)] }, p.id))
-    ] }),
-    h('footer', { className: 'pl-footer', children: t('page.footer', ...numberArguments(refreshSeconds, tools)) })
-  ] })] })
+    !query.isPending && !query.error && !query.data?.problem && !query.data?.error && providers.length === 0 && jsxs('div', { className: 'pl-empty', children: [h(Codicon, { name: 'plug' }), h('h2', { children: t('page.noProvidersTitle') }), h('p', { children: t('page.subtitle') }), h('p', { children: t('page.noProvidersBody') })] }),
+  ]
+  const meta = jsxs('div', { className: 'pl-meta', children: [jsxs('span', { className: 'pl-profile', children: [h(Codicon, { name: 'account' }), t('page.profile', profile)] }), query.data && h('span', { children: t('page.activeSummary', ...numberArguments(providers.length, tools), ...numberArguments(count, tools)) }), h('span', { children: t('page.autoRefresh', ...numberArguments(refreshMinutes, tools)) })] })
+  const refresh = () => {
+    query.refetch()
+    client.invalidateQueries({ queryKey: ['provider-limits-history', 2, connection, profile] })
+  }
+  return [h('style',{children:CSS + STATUS_CSS + usageCSS},'styles'),h(UsageScreen, {
+    profile, connection, ctx, tools, providers, settings, active, meta, notices,
+    enabled:statusBarEnabledForScope(preferences, connection, profile), busy:query.isFetching, refresh,
+    footer:t('page.footer', ...numberArguments(refreshSeconds,tools)),
+    model:chatSelection?.model || host.state.model?.get?.() || '',
+  }, preferenceScopeKey(connection,profile))]
 }
 
 export default {
