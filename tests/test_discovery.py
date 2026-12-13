@@ -46,3 +46,13 @@ def test_disabled_different_path_does_not_block_legacy_route(tmp_path):
         'providers': {'old': {'url':'https://api.deepseekv4pro.com/other','enabled':False}},
         'custom_providers': [{'name':'Live','base_url':'https://api.deepseekv4pro.com/v1'}]})
     assert len(rows)==1 and rows[0]['route']=='Live'
+
+
+def test_glm_key_alone_discovers_zai_without_exposing_it(tmp_path, monkeypatch):
+    from agent import secret_scope
+    monkeypatch.setattr(secret_scope, 'get_secret', lambda name, default=None:
+                        'fixture-only' if name == 'GLM_API_KEY' else default)
+    rows = discover_config(tmp_path, {})
+    assert {'id': 'zai', 'route': 'zai'} in rows
+    assert 'fixture-only' not in json.dumps(rows)
+    assert not any(p['id'] == 'zai' for p in discover_config(tmp_path, {'providers': {'zai': {'enabled': False}}}))

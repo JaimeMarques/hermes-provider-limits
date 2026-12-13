@@ -224,6 +224,36 @@ def _snapshot(entry, provider: str, now: float) -> OwnedOAuth:
     )
 
 
+def read_codex_singleton() -> OwnedOAuth:
+    """An empty pool can coexist with a working Hermes ChatGPT login.
+
+    Never adopt CLI credentials, rotate a grant, or undo pool suppression here.
+    Older hosts without the read-only resolver must fail closed.
+    """
+    try:
+        from hermes_cli.auth_codex import resolve_codex_runtime_credentials
+        runtime = resolve_codex_runtime_credentials(read_only=True, refresh_if_expiring=False)
+        token = runtime.get('api_key')
+        if (runtime.get('provider') != 'openai-codex' or runtime.get('auth_mode') != 'chatgpt'
+                or runtime.get('source') != 'hermes-auth-store' or not isinstance(token, str)
+                or not token or token != codex_singleton_tokens().get('access_token')):
+            raise OAuthFailure('credentials.missing', hard=True)
+        if str(runtime.get('base_url')).rstrip('/') != 'https://chatgpt.com/backend-api/codex':
+            raise OAuthFailure('provider.endpointMismatch', hard=True)
+    except OAuthFailure:
+        raise
+    except Exception:
+        raise OAuthFailure('credentials.missing', hard=True) from None
+    account = _account_identity('openai-codex', token)
+    if not account:
+        raise OAuthFailure('auth.accountIdentityUnavailable', hard=True)
+    expiry = _jwt_claims(token).get('exp')
+    if type(expiry) not in (int, float) or not math.isfinite(expiry) or expiry <= time.time():
+        raise OAuthFailure('auth.rejected', hard=True)
+    return OwnedOAuth(provider='openai-codex', credential_id='singleton', source='hermes-auth-store',
+                      token=token, account_identity=account, expires_at=expiry)
+
+
 def _select_owned(provider: str, now: float):
     if provider not in OWNED_SOURCES:
         raise OAuthFailure("provider.oauthRefreshUnsupported", hard=True)

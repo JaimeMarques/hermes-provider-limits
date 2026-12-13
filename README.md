@@ -42,7 +42,14 @@ changing which mode opens first.
 - **Codex credits remaining** is a credit count, not a dollar amount or a
   reset inventory. Whole numbers truncate; positive fractions below one show
   `<1`. A fresh limit-reached signal puts the balance ahead of weekly usage.
-  It does not prove a particular request spent credits.
+  It does not prove a particular request spent credits. When the Codex pool
+  is empty, supported Hermes versions can still provide a direct ChatGPT
+  login. This fallback checks the runtime against the stored login, uses only
+  the read-only usage endpoint, and never refreshes, imports or seeds a grant.
+  An expired login must be renewed by Hermes before its meter can resume.
+- **GLM** uses the scoped Hermes provider, including `GLM_API_KEY`. If Z.ai
+  explicitly reports no Coding Plan, previous windows are cleared; other
+  rejections do not imply a missing subscription.
 - **Venice** reports USD, DIEM and bundled balances separately. **OpenRouter**
   shows the account balance or, on a restricted key with a reported cap, its
   separately labeled remaining key budget. **Copilot** shows capped request
@@ -114,7 +121,9 @@ Then open Hermes Desktop, go to **Capabilities → Plugins**, run **Rescan** if 
 - **Usage** in the sidebar;
 - **Open usage and limits** in the command palette.
 
-Python routes mount when the Hermes backend starts, so a gateway/Desktop restart is required after the first install or a backend update. The JavaScript UI itself hot-reloads.
+Recent Hermes servers can mount a newly enabled plugin on its first request.
+Already mounted Python routes still require a backend restart after an update.
+The JavaScript UI itself hot-reloads.
 
 ## Update
 

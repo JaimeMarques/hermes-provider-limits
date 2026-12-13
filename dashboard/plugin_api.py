@@ -946,7 +946,7 @@ def discover():
     configs, auths, pools = cfg.get("providers") or {}, auth.get("providers") or {}, auth.get("credential_pool") or {}
     model = cfg.get("model") or {}
     main = model.get("provider") if isinstance(model, dict) else None
-    envs = {"anthropic": ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"), "zai": ("ZAI_API_KEY", "Z_AI_API_KEY")}
+    envs = {"anthropic": ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"), "zai": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY")}
     envs.update({kind: (key,) for kind, key in BILLING_ENV.items()})
     result = []
     for provider in ("openai-codex", "anthropic", ANTIGRAVITY_PROVIDER_ID, "google-ai-ultra", "zai", *BILLING_ENV):
@@ -1003,6 +1003,9 @@ def fetch_provider(provider):
                 headers["ChatGPT-Account-Id"] = credential.account_identity
             return normalize_codex(get_json("https://chatgpt.com/backend-api/wham/usage", headers))
 
+        if '_singleton' in provider:
+            # This login belongs to the runtime, not a refreshable pool row.
+            return fetch_codex(provider['_singleton'])
         return owned(fetch_codex)
     if kind == "anthropic":
         def fetch_claude(credential):
@@ -1066,6 +1069,13 @@ def fetch_provider(provider):
                              code="provider.endpointMismatch", retryable=False)
         data = get_json(f"https://{host}/api/monitor/usage/quota/limit", {"Authorization": token})
         if data.get("success") is False:
+            # Code 500 is shared with other application failures. Only this
+            # explicit no-plan result revokes a previously cached allowance.
+            message = str(data.get("msg") or data.get("message") or "")
+            if (str(data.get("code")) == "500" and
+                    re.fullmatch(r"当前用户不存在\s*coding\s*plan[。.]?", message.strip(), re.I)):
+                raise QuotaError("No Coding Plan reported by Z.ai.", code="provider.noCodingPlan",
+                                 retryable=False, hard=True)
             raise QuotaError("A Z.ai não aceitou a consulta da quota do Coding Plan.",
                              code="provider.queryRejected", retryable=False)
         return normalize_zai(data)
@@ -1258,6 +1268,7 @@ def _signature(home):
 
 
 _PROBLEM_COPY = {
+    "provider.noCodingPlan": "Z.ai reports no Coding Plan for this account.",
     "account.changed": "A conta selecionada mudou durante a atualização; os dados anteriores foram revogados.",
     "auth.accountIdentityUnavailable": "Não foi possível verificar a identidade da conta OAuth selecionada.",
     "auth.invalidGrant": "A sessão OAuth expirou e requer nova autenticação no Hermes.",
@@ -1327,11 +1338,24 @@ def provider_snapshot(provider, scope):
         return cached_provider(provider, scope)
     try:
         pool = _oauth_refresh.load_pool(kind)
-        entries = [entry for entry in pool.entries()
+        all_entries = list(pool.entries())
+        entries = [entry for entry in all_entries
                    if entry.source in _oauth_refresh.OWNED_SOURCES[kind]
                    and entry.auth_type == 'oauth' and entry.id]
     except Exception:
-        entries = []
+        failure = _oauth_refresh.OAuthFailure('credentials.unreadable', hard=True)
+        return cached_provider({**provider, '_grant_error': failure}, (*scope, 'unreadable'))
+    if kind == 'openai-codex' and not all_entries:
+        try:
+            grant = _oauth_refresh.read_codex_singleton()
+            key = _digest([scope[0], kind, grant.source, grant.account_identity])
+            row = cached_provider({**provider, '_singleton': grant}, (*scope, key, _digest(grant.token)))
+            # Also fence an in-flight request against sign-out or replacement.
+            if _oauth_refresh.read_codex_singleton().token != grant.token:
+                raise _oauth_refresh.OAuthFailure('account.changed', hard=True)
+            return {**row, 'account_key': key}
+        except _oauth_refresh.OAuthFailure as failure:
+            return cached_provider({**provider, '_grant_error': failure}, (*scope, 'singleton', failure.code))
     if not entries:
         failure = _oauth_refresh.OAuthFailure('credentials.missing', hard=True)
         return cached_provider({**provider, '_grant_error': failure}, (*scope, 'no-grant'))

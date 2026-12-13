@@ -779,6 +779,7 @@ test('legacy SDK shape without connectionId or ctx.os renders without crashing',
 test('OAuth identity problem codes have their own English copy, not the generic fallback', async () => {
   const expected = {
     'auth.ownedOAuthRequired': 'Limits need an OAuth login that belongs to this Hermes profile.',
+    'provider.noCodingPlan': 'Z.ai reports no Coding Plan for this account. Check the key selected in Hermes.',
     'auth.ownedOAuthUnavailable': 'The selected OAuth login cannot be refreshed safely.',
     'auth.invalidGrant': 'The OAuth login has expired. Sign in again in Hermes.',
     'auth.refreshFailed': 'The OAuth login could not be refreshed right now. Try again in a minute.',

@@ -866,3 +866,39 @@ def test_unlimited_credits_do_not_invent_a_zero():
     result=api.normalize_codex({'credits':{'unlimited':True, 'balance':0}})
     assert result['facts'][0]['display']['value']['code']=='value.unlimited'
     assert result['facts'][0]['unit_code']=='codex_credit'
+
+
+@pytest.mark.parametrize('msg,expected', [
+    ('当前用户不存在Coding Plan', 'provider.noCodingPlan'),
+    ('untrusted provider detail', 'provider.queryRejected'),
+])
+def test_zai_plan_rejection_is_specific_and_safe(monkeypatch, msg, expected):
+    from hermes_cli import runtime_provider
+    monkeypatch.setattr(runtime_provider, 'resolve_runtime_provider', lambda **_: dict(
+        api_key='synthetic', base_url='https://api.z.ai/api/coding/paas/v4'))
+    monkeypatch.setattr(api, 'get_json', lambda *_: {'success': False, 'code': 500, 'msg': msg})
+    result = api.provider_snapshot({'id':'zai','route':'zai'}, ('profile','test'))
+    assert result['problem']['code'] == expected
+    assert result['status'] == 'unavailable' and not result['windows']
+    assert msg not in json.dumps(result)
+
+
+def test_zai_explicit_no_plan_revokes_previous_windows(monkeypatch):
+    from hermes_cli import runtime_provider
+    now = [1000.0]
+    monkeypatch.setattr(api, '_quota_cache', api.QuotaCache(clock=lambda: now[0]))
+    monkeypatch.setattr(runtime_provider, 'resolve_runtime_provider', lambda **_: dict(
+        api_key='synthetic', base_url='https://api.z.ai/api/coding/paas/v4'))
+    replies = iter([
+        {'success': True, 'data': {'limits': [{'type': 'CREDIT_LIMIT', 'unit': 6,
+                                               'number': 1, 'percentage': 30}]}},
+        {'success': False, 'code': '500', 'msg': '当前用户不存在CodingPlan'},
+    ])
+    monkeypatch.setattr(api, 'get_json', lambda *_: next(replies))
+    def read():
+        return api.provider_snapshot({'id': 'zai', 'route': 'zai'}, ('profile', 'stable'))
+    assert read()['windows'][0]['used_percent'] == 30
+    now[0] += 300
+    rejected = read()
+    assert rejected['problem']['code'] == 'provider.noCodingPlan'
+    assert rejected['status'] == 'unavailable' and not rejected['windows']
