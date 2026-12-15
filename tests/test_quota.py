@@ -654,19 +654,55 @@ def test_discovery_real_scoped_homes_A_B_A(tmp_path, monkeypatch):
 
 
 def test_quota_response_declares_schema_three_with_private_profile_identity(monkeypatch):
+    from hermes_constants import get_hermes_home
+
     monkeypatch.setattr(api, 'discover', lambda: [])
     monkeypatch.setattr(api, '_signature', lambda _home: 'test-signature')
 
     result = asyncio.run(api.quota(profile=None))
 
+    home = get_hermes_home()
+    expected_name = home.name if home.parent.name == 'profiles' else 'default'
     assert result['schema_version'] == 3
-    assert result['profile_identity']['name'] == 'current'
+    assert result['profile_identity']['name'] == expected_name
     assert len(result['profile_identity']['id']) == 64
     assert result['profile_identity']['id'] == result['profile_identity']['id'].lower()
     assert all(character in '0123456789abcdef' for character in result['profile_identity']['id'])
     assert '/' not in json.dumps(result['profile_identity'])
     assert result['problem'] is None
     assert result['providers'] == []
+
+
+def test_quota_without_profile_query_names_active_profile_not_current(tmp_path, monkeypatch):
+    """A secondary profile's plugin-host request carries no ?profile=: the gateway
+    strips it (hermes_cli/web_server_plugin_profiles._GATEWAY_QUERY_KEYS). The response
+    must still name the active profile, or the UI rejects it as a profile mismatch."""
+    import hashlib
+
+    home = tmp_path / 'profiles' / 'science'
+    home.mkdir(parents=True)
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setattr(api, 'discover', lambda: [])
+    monkeypatch.setattr(api, '_signature', lambda _home: 'test-signature')
+
+    result = asyncio.run(api.quota(profile=None))
+
+    assert result['profile'] == 'science'
+    assert result['profile_identity']['name'] == 'science'
+    assert result['profile_identity']['id'] == hashlib.sha256(str(home.resolve()).encode()).hexdigest()
+
+
+def test_quota_root_home_without_profile_query_reports_default(tmp_path, monkeypatch):
+    home = tmp_path / '.hermes'
+    home.mkdir()
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setattr(api, 'discover', lambda: [])
+    monkeypatch.setattr(api, '_signature', lambda _home: 'test-signature')
+
+    result = asyncio.run(api.quota(profile=None))
+
+    assert result['profile'] == 'default'
+    assert result['profile_identity']['name'] == 'default'
 
 
 def test_safety_and_protocol_failures_have_stable_semantic_codes():

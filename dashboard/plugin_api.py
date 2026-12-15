@@ -1384,13 +1384,24 @@ def provider_snapshot(provider, scope):
     return {**accounts[index], 'accounts': accounts}
 
 
+def _profile_name(profile, home):
+    """Reported profile name. The gateway forwards a secondary profile's plugin-host
+    request without its ``?profile=`` query parameter, so when it is absent name the
+    active home instead of returning the literal ``current`` (which the plugin UI
+    rejects as a profile mismatch)."""
+    if profile:
+        return profile
+    home = Path(home)
+    return home.name if home.parent.name == 'profiles' else 'default'
+
+
 @router.get("/quota")
 async def quota(profile: str | None = Query(default=None, max_length=100)):
     from hermes_cli.web_server_profiles import _config_profile_scope
     from hermes_constants import get_hermes_home
     with _config_profile_scope(profile):
         home = get_hermes_home()
-        profile_name = profile or "current"
+        profile_name = _profile_name(profile, home)
         profile_identity = {
             "name": profile_name,
             "id": hashlib.sha256(str(home.resolve()).encode()).hexdigest(),
@@ -1431,4 +1442,4 @@ async def history(
         result = await asyncio.to_thread(_history.load_history, get_hermes_home() / 'state.db', provider,
                                          query=q, model=model, model_missing=model_missing,
                                          sort=sort, offset=offset, limit=limit)
-        return {**result, 'profile': profile or 'current', 'checked_at': datetime.now(timezone.utc).isoformat()}
+        return {**result, 'profile': _profile_name(profile, get_hermes_home()), 'checked_at': datetime.now(timezone.utc).isoformat()}
