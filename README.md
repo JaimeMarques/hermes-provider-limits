@@ -11,6 +11,7 @@ A unified [Hermes Desktop](https://hermes-agent.nousresearch.com/docs/user-guide
 - **Claude:** every OAuth subscription window, model-specific windows, and extra-usage allowance when enabled.
 - **Gemini · Antigravity (`antigravity-subscription-directsdk`):** live 5-hour and weekly quota buckets (Gemini Models, Claude and GPT models, and any plan-specific groups such as Gemini 4 Argon) queried via the installed Antigravity DirectSDK plugin's `agy` CLI hook, plus local Hermes `state.db` session/model history.
 - **Google AI Ultra:** local Hermes session/model/token history from `state.db` and an explicit "no live quota API" state (Google's per-user-quota Interactions scope does not expose a read-only quota endpoint; no quota is estimated).
+- **MiniMax:** 5-hour and weekly subscription usage and resets, when applicable.
 - **GLM / Z.ai:** all token and tool/MCP windows returned by the Coding Plan quota API.
 - **deepseekv4pro.com:** account quota when the dashboard endpoint accepts the available credential. Its current dashboard uses a separate website session, so a normal inference API key may only produce an explicit “unavailable” state.
 - **Hermes history:** per-session, per-model, and per-task calls, tokens, cache, reasoning, and recorded USD cost from the selected profile’s local `state.db`.
@@ -67,6 +68,13 @@ changing which mode opens first.
   login. This fallback checks the runtime against the stored login, uses only
   the read-only usage endpoint, and never refreshes, imports or seeds a grant.
   An expired login must be renewed by Hermes before its meter can resume.
+- **MiniMax** reads the current profile’s `MINIMAX_API_KEY` through Hermes’
+  profile secret snapshot. Use an international plan key, not a pay-as-you-go
+  key, CN key or OAuth login. The [MiniMax usage API](https://platform.minimax.io/docs/m-plan/usage-rules#api-query)
+  reports percentages, not prompt counts. Unlimited windows are omitted. The
+  gauge prefers weekly usage unless a relevant window is confirmed exhausted;
+  M4 and DeepSeek V4.1 Flash use weekly quota only. Open the popup to see both
+  windows. Local history covers the native `minimax` route, not just plan usage.
 - **GLM** uses the scoped Hermes provider, including `GLM_API_KEY`. If Z.ai
   explicitly reports no Coding Plan, previous windows are cleared; other
   rejections do not imply a missing subscription.
@@ -161,7 +169,7 @@ Run **Rescan** in **Capabilities → Plugins** to refresh the Desktop half.
 - Outbound quota requests are HTTPS-only, restricted to exact provider hosts, size-limited, time-bounded, and forbidden from following redirects.
 - Error responses do not expose provider bodies, tokens, account identifiers, or emails.
 - Local history opens `state.db` read-only and selects accounting columns only; it does not read prompts or messages.
-- Cache and singleflight are process-local, isolated by profile and a server-side configuration/credential signature. The signature excludes routine pool counters; the backend additionally partitions cached readings by account and invalidates opaque grants on replacement. Provider request floors are 120 seconds for Codex and Antigravity, 300 seconds for Claude, and 180 seconds for Z.ai, DeepSeek, Copilot, OpenRouter and Venice; the UI checks the shared route every 60 seconds. Rate-limit backoff is capped at 300 seconds per identity; a Claude 429 also pauses every Claude identity for its `Retry-After` (default 300 seconds, at most one hour). Soft failures retain explicitly stale data for at most 900 seconds. Hard authentication/account failures revoke it.
+- Cache and singleflight are process-local, isolated by profile and a server-side configuration/credential signature. The signature excludes routine pool counters; the backend additionally partitions cached readings by account and invalidates opaque grants on replacement. Provider request floors are 120 seconds for Codex and Antigravity, 300 seconds for Claude, and 180 seconds for MiniMax, Z.ai, DeepSeek, Copilot, OpenRouter and Venice; the UI checks the shared route every 60 seconds. Rate-limit backoff is capped at 300 seconds per identity; a Claude 429 also pauses every Claude identity for its `Retry-After` (default 300 seconds, at most one hour). Soft failures retain explicitly stale data for at most 900 seconds. Hard authentication/account failures revoke it.
 - Quota reads pin each eligible OAuth row, independent of inference pool rotation. Only allowlisted Hermes-owned grants can refresh, at most once per request, proactively near expiry or after one 401. Borrowed Claude Code grants are rejected. An unsuccessful 401 recovery remains a hard failure. Hermes core owns pool seeding, grant persistence, and cross-process refresh locking; the plugin does not read vendor CLI credential files itself.
 
 Third-party plugins execute inside Hermes. Review the source before enabling it.

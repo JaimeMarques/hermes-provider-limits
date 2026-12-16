@@ -24,7 +24,7 @@ HOSTS = {'openrouter.ai': 'openrouter', 'api.venice.ai': 'venice', 'api.githubco
          'api.z.ai': 'zai', 'open.bigmodel.cn': 'zai'}
 PROVIDERS = {'venice': 'venice', 'openrouter': 'openrouter', 'copilot': 'copilot', 'github-copilot': 'copilot',
              'openai-codex': 'openai-codex', 'anthropic': 'anthropic', 'zai': 'zai', 'z-ai': 'zai',
-             'google-ai-ultra': 'google-ai-ultra',
+             'minimax': 'minimax', 'google-ai-ultra': 'google-ai-ultra',
              'antigravity-subscription-directsdk': 'antigravity-subscription-directsdk',
              'antigravity': 'antigravity-subscription-directsdk',
              'agy': 'antigravity-subscription-directsdk',
@@ -58,6 +58,8 @@ def classify(row):
         # Gemini API keys; never attribute API-key traffic to the Ultra plan.
         if host == 'generativelanguage.googleapis.com':
             return 'google-ai-ultra' if billing_provider == 'google-ai-ultra' else None
+        if host == 'api.minimax.io':
+            return 'minimax' if billing_provider == 'minimax' else None
         return HOSTS.get(host)
     return PROVIDERS.get(billing_provider)
 

@@ -10,11 +10,11 @@ const PREFS_STORAGE_KEY = 'statusBarPreference.v2'
 const billingIds = ['venice', 'copilot', 'openrouter']
 export const SUPPORTED_PROVIDER_IDS = Object.freeze([
   ...billingIds,
-  'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai'
+  'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai', 'minimax'
 ])
 const FOOTER_QUOTA_PROVIDER_IDS = Object.freeze([
   ...billingIds,
-  'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'deepseekv4pro', 'zai'
+  'openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'deepseekv4pro', 'zai', 'minimax'
 ])
 export const DEFAULT_STATUS_BAR_ENABLED = true
 export const statusBarPreferenceAtom = atom({ version: PREFS_VERSION, scopes: {} })
@@ -112,6 +112,7 @@ const SESSION_PROVIDER_ALIASES = Object.freeze({
   'antigravity-directsdk': 'antigravity-subscription-directsdk',
   'google-ai-ultra': 'google-ai-ultra',
   google_ai_ultra: 'google-ai-ultra',
+  minimax: 'minimax',
   zai: 'zai',
   'z-ai': 'zai',
   'z.ai': 'zai',
@@ -416,6 +417,7 @@ export const LOCALES = {
         'google-ai-ultra': 'Gemini Ultra',
         deepseekv4pro: 'DeepSeek',
         venice:'Venice', copilot:'Copilot', openrouter:'OpenRouter',
+        minimax: 'MiniMax',
         zai: 'GLM / Z.ai'
       },
       antigravityThirdParty: 'Claude / GPT',
@@ -446,7 +448,7 @@ export const LOCALES = {
       autoRefresh: (minuteText, _minutes) => `Automatic refresh · ${minuteText} min`,
       loading: 'Checking the active providers in this profile…',
       noProvidersTitle: 'No supported providers are active',
-      noProvidersBody: 'Enable Codex, Claude, Gemini (Antigravity), Google AI Ultra, deepseekv4pro.com, or Z.ai in this profile’s model settings. The dashboard uses Hermes credentials and never asks for separate keys.',
+      noProvidersBody: 'Enable Codex, Claude, Gemini (Antigravity), Google AI Ultra, deepseekv4pro.com, MiniMax, or Z.ai in this profile’s model settings. The dashboard uses Hermes credentials and never asks for separate keys.',
       providersAria: 'Active providers',
       footer: (secondText, _seconds) => `Only providers configured and active in this profile are shown. Limits come from each provider API; a percentage cannot reveal a token ceiling. Different windows and models are never combined. Credentials remain in the backend. Refresh respects the ${secondText}-second cache.`
     },
@@ -1056,7 +1058,7 @@ function Meter({ value: w, tools, providerId, direction, status }) {
   const units = legacyWindowUnits(w, providerId)
   const formatAmount = value => amount(value, w.unit, tools, units.unitCode, units.currencyCode, units.decimalPlaces)
   return jsxs('div', { className: 'pl-window', 'data-severity': severity, children: [
-    jsxs('div', { className:'pl-window-top',children:[h('span',{className:'pl-window-label',children:label}),
+    jsxs('div', { className:'pl-window-top',children:[h('span',{className:'pl-window-label',children:w.exhausted ? `${label} · ${tools.t('gauges.exhausted')}` : label}),
       jsxs('span',{className:'pl-rest',children:[w.unlimited?tools.t('quota.unlimited'):metric,
         !w.unlimited && h('small',{children:tools.t(direction==='used'?'gauges.used':'quota.remaining')})]})]}),
     h('div',{className:'pl-track','data-unknown':!known,role:known?'progressbar':undefined,
@@ -1271,6 +1273,12 @@ export function selectProviderWindows(provider, activeModel = '') {
       relevant = [...geminiPrimary, ...extraGemini]
       weeklyMatches = geminiPrimary.filter(item => item.period_seconds === SEVEN_DAYS)
     }
+  } else if (provider?.id === 'minimax') {
+    // M4 and DeepSeek V4.1 Flash consume only weekly quota. The menu still
+    // shows all plan windows, independent of the focused chat model.
+    const weeklyOnly = /(?:^|\/)(?:minimax-m4|deepseek-v4\.1-flash)$/i.test(activeModel || '')
+    weeklyMatches = windows.filter(item => item.period_seconds === SEVEN_DAYS)
+    relevant = weeklyOnly ? weeklyMatches : windows
   } else if (provider?.id === 'zai') {
     relevant = windows.filter(item => item.unit_code === 'token')
     weeklyMatches = relevant.filter(item => item.period_seconds === SEVEN_DAYS)
@@ -1422,7 +1430,9 @@ function gaugeModel(provider, model, settings, tools, now) {
   const credit = provider.id === 'openai-codex' && provider.facts?.find(f => f.unit_code === 'codex_credit' || f.display?.label?.code === 'fact.additionalCredits')
   const balance = credit ? creditText(credit, tools) : null
   const windows = relevant.filter(w => !w.id?.startsWith('weekly_scoped_') && numeric(w.used_percent) !== null)
-  const primary = windows.find(w => numeric(w.used_percent) === 100)
+  const primary = provider.id === 'minimax'
+    ? (weekly?.exhausted ? weekly : windows.find(w => w.exhausted))
+    : windows.find(w => numeric(w.used_percent) === 100)
   const window = primary || weekly || (windows.length === 1 || billingIds.includes(provider.id) ? windows[0] : null)
   const state = quotaPaceState(window, provider.status, now)
   const used = state.used === null ? null : roundPercent(state.used)
@@ -1458,7 +1468,7 @@ function gaugeModel(provider, model, settings, tools, now) {
     ? [windowLabel, tools.t('gauges.remaining', value), pace !== null && tools.t('gauges.timeLeft', statusPercent(pace,tools))].filter(Boolean).join(' · ')
     : pace === null ? tools.t('statusBar.usedAria', windowLabel, value)
       : tools.t('statusBar.paceAria', windowLabel, value, statusPercent(pace, tools)))
-  const tip = [title, blocked && tools.t('gauges.exhausted'), reading,
+  const tip = [title, (blocked || (window?.exhausted && provider.status === 'ok')) && tools.t('gauges.exhausted'), reading,
     provider.status === 'stale' && tools.t('statusBar.freshness.stale')].filter(Boolean).join(' · ')
   const windowTag = window?.period_seconds === FIVE_HOURS
     ? tools.t('duration.short', tools.number.format(5), 'hour', 5) : null
@@ -1959,6 +1969,9 @@ function ProviderMark({ id }) {
         case 'venice':
             icon = h("g", { strokeWidth: "2.6", children: h("path", { d: "m2 5 9 15L21 4M8 4l3.4 6 3.5-6" }) });
             break;
+        case 'minimax':
+            icon = h("path", { strokeWidth: "2.5", d: "M2 17V8c0-4 5-4 5 0v8c0 4 5 4 5 0V8c0-4 5-4 5 0v8c0 4 5 4 5 0V7" });
+            break;
         case 'zai':
             icon = h("path", { strokeWidth: "2.5", d: "M3 5h17L4 19h17M2 10h9M13 14h9" });
             break;
@@ -1977,7 +1990,7 @@ function SummaryLane({ w, dir, tools, caption }) {
     const text = w.unlimited ? tools.t('quota.unlimited') : value === null ? '—' : pct(value, tools);
     const end = Date.parse(w.reset_at || '');
     const hint = [caption, timedLabel(w, tools), Number.isFinite(end) && tools.dateTime.format(end)].filter(Boolean).join(' · ');
-    return jsxs("span", { className: "pl-reading", title: hint, children: [h("span", { className: "pl-sr", children: caption }), jsxs("span", { className: "pl-pair", children: [h("strong", { children: text }), h("small", { children: timedLabel(w, tools, true) })] }), value !== null && h("span", { className: "pl-stripe", role: "meter", "aria-label": caption, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, Math.max(0, value)), "aria-valuetext": tools.t(dir === 'used' ? 'statusBar.used' : 'gauges.remaining', text), children: h("i", { style: { width: Math.min(100, Math.max(0, value)) + '%', background: laneTone(w) } }) })] });
+    return jsxs("span", { className: "pl-reading", title: hint, children: [h("span", { className: "pl-sr", children: caption }), jsxs("span", { className: "pl-pair", children: [h("strong", { children: text }), h("small", { children: w.exhausted ? tools.t('gauges.exhausted') : timedLabel(w, tools, true) })] }), value !== null && h("span", { className: "pl-stripe", role: "meter", "aria-label": caption, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, Math.max(0, value)), "aria-valuetext": tools.t(dir === 'used' ? 'statusBar.used' : 'gauges.remaining', text), children: h("i", { style: { width: Math.min(100, Math.max(0, value)) + '%', background: laneTone(w) } }) })] });
 }
 // Show all distinct scopes. Never sum lanes or pick the healthiest account.
 function OverviewRow({ entry, tools, dir, open }) {
@@ -2110,9 +2123,9 @@ function MenuMeter({ w, row, menu }) {
     const resetLabel = !reset ? exact : w.rolling ? t('menu.next') + ': ' + exact : t('menu.resetTitle', exact);
     const diff = marker === null ? null : roundPercent(used) - state.allowance;
     const pace = diff === null ? '' : diff === 0 ? t('menu.onPace') : t(diff > 0 ? 'menu.over' : 'menu.under', tools.number.format(Math.abs(diff)));
-    const aria = [label, value === null ? text : t(remaining ? 'gauges.remaining' : 'statusBar.used', text), resetLabel, pace].filter(Boolean).join(' · ');
+    const aria = [label, w.exhausted && t('gauges.exhausted'), value === null ? text : t(remaining ? 'gauges.remaining' : 'statusBar.used', text), resetLabel, pace].filter(Boolean).join(' · ');
     const orbit = settings.popup === 'orbit' && value !== null;
-    return jsxs("details", { className: "pl-status-window", "data-full": used === 100 || undefined, "data-orbit": orbit || undefined, children: [jsxs("summary", { title: aria, "aria-label": aria, children: [h("span", { className: "pl-lane-name", children: short }), value !== null && h("span", { className: "pl-pace-track", role: "meter", "aria-label": aria, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": value, children: orbit ? h("svg", { className: "pl-orbit", viewBox: "0 0 54 54", "aria-hidden": "true", children: jsxs("g", { fill: "none", strokeWidth: 4, transform: "rotate(-90 27 27)", children: [h("circle", { cx: 27, cy: 27, r: 23, stroke: "var(--pl-track)" }), h("circle", { cx: 27, cy: 27, r: 23, pathLength: 100, strokeDasharray: `${value} 100`, stroke: "var(--pl-ink)" }), marker !== null && h("path", { "data-marker": marker, d: "M45 27H53", stroke: "currentColor", strokeWidth: 2, transform: `rotate(${marker * 3.6} 27 27)` })] }) }) : jsxs("span", { className: "pl-line", children: [h("span", { children: h("i", { style: { width: value + '%' } }) }), marker !== null && h("b", { "data-marker": marker, style: { left: marker + '%' } })] }) }), h("b", { className: "pl-reading-value", children: text }), h("span", { className: "pl-menu-eta", children: eta })] }), jsxs("div", { className: "pl-expanded", children: [h("strong", { children: label }), ' · ', timedLabel(w, tools), reset && h("time", { dateTime: reset.toISOString(), children: exact }), marker !== null && jsxs("div", { children: [t('usage.elapsed', statusPercent(state.allowance, tools)), " \u00B7 ", pace] })] })] });
+    return jsxs("details", { className: "pl-status-window", "data-full": used === 100 || undefined, "data-orbit": orbit || undefined, children: [jsxs("summary", { title: aria, "aria-label": aria, children: [h("span", { className: "pl-lane-name", children: short }), value !== null && h("span", { className: "pl-pace-track", role: "meter", "aria-label": aria, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": value, children: orbit ? h("svg", { className: "pl-orbit", viewBox: "0 0 54 54", "aria-hidden": "true", children: jsxs("g", { fill: "none", strokeWidth: 4, transform: "rotate(-90 27 27)", children: [h("circle", { cx: 27, cy: 27, r: 23, stroke: "var(--pl-track)" }), h("circle", { cx: 27, cy: 27, r: 23, pathLength: 100, strokeDasharray: `${value} 100`, stroke: "var(--pl-ink)" }), marker !== null && h("path", { "data-marker": marker, d: "M45 27H53", stroke: "currentColor", strokeWidth: 2, transform: `rotate(${marker * 3.6} 27 27)` })] }) }) : jsxs("span", { className: "pl-line", children: [h("span", { children: h("i", { style: { width: value + '%' } }) }), marker !== null && h("b", { "data-marker": marker, style: { left: marker + '%' } })] }) }), h("b", { className: "pl-reading-value", children: text }), h("span", { className: "pl-menu-eta", children: eta })] }), jsxs("div", { className: "pl-expanded", children: [h("strong", { children: label }), ' · ', w.exhausted && t('gauges.exhausted') + ' · ', timedLabel(w, tools), reset && h("time", { dateTime: reset.toISOString(), children: exact }), marker !== null && jsxs("div", { children: [t('usage.elapsed', statusPercent(state.allowance, tools)), " \u00B7 ", pace] })] })] });
 }
 function MenuAccount({ row, menu }) {
     const { ctx, tools, now } = menu, t = tools.t;
@@ -2192,7 +2205,7 @@ export default {
     ctx.registerMany([
       { id: 'page', area: ROUTES_AREA, data: { path: PATH }, render: () => h(QuotaPage, { ctx }) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, order: 75, data: { path: PATH, label: ctx.i18n.t('nav.usage'), codicon: 'graph' } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'provider-limits.open', label: ctx.i18n.t('command.open'), keywords: ['quota', 'codex', 'spark', 'claude', 'gemini', 'antigravity', 'agy', 'google', 'ultra', 'deepseek', 'glm', 'zai'], run: () => host.navigate(PATH) } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'provider-limits.open', label: ctx.i18n.t('command.open'), keywords: ['quota', 'codex', 'spark', 'claude', 'gemini', 'antigravity', 'agy', 'google', 'ultra', 'deepseek', 'glm', 'zai', 'minimax'], run: () => host.navigate(PATH) } },
       { id: 'status-gauges', area: STATUSBAR_AREAS.right, order: 90, render: () => h(StatusGaugeRoot, { ctx }) }
     ])
   }

@@ -164,3 +164,15 @@ def test_query_validation_and_inactive_provider(monkeypatch):
     assert inactive.headers['x-problem-code'] == 'history.providerInactive'
     for suffix in ['provider=other','provider=openai-codex&limit=99999','provider=openai-codex&offset=-1','provider=openai-codex&sort=sql']:
         assert client.get('/history?'+suffix).status_code==422
+
+
+def test_minimax_history_is_not_oauth_cn_or_a_reseller():
+    import typing
+    assert 'minimax' in typing.get_args(typing.get_type_hints(api.history)['provider'])
+    for provider, url, expected in [
+        ('minimax', '', 'minimax'), ('minimax', 'https://api.minimax.io/anthropic', 'minimax'),
+        ('minimax-oauth', 'https://api.minimax.io/anthropic', None),
+        ('minimax-cn', 'https://api.minimaxi.com/anthropic', None),
+        ('minimax', 'https://example.org/v1', None),
+    ]:
+        assert hist.classify({'billing_provider': provider, 'billing_base_url': url}) == expected

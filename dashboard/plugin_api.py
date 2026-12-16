@@ -68,6 +68,7 @@ NAMES = {
     ANTIGRAVITY_PROVIDER_ID: "Gemini · Antigravity",
     "google-ai-ultra": "Google AI Ultra",
     "deepseekv4pro": "DeepSeek V4 Pro",
+    "minimax": "MiniMax",
     "zai": "GLM · Z.ai",
 }
 LINKS = {
@@ -78,8 +79,10 @@ LINKS = {
     ANTIGRAVITY_PROVIDER_ID: "https://antigravity.google",
     "google-ai-ultra": "https://ai.dev/ultra",
     "deepseekv4pro": "https://deepseekv4pro.com/dashboard",
+    "minimax": "https://platform.minimax.io/console/usage",
     "zai": "https://z.ai/manage-apikey/subscription",
 }
+MINIMAX_USAGE_URL = "https://api.minimax.io/backend/account/token_plan/remains_percent"
 _quota_cache = QuotaCache()
 PROBLEM_PARAM_KEYS = {"upstream.http": frozenset({"status"})}
 _clock = time.time
@@ -437,6 +440,42 @@ def normalize_claude(payload):
     return {"windows": windows, "facts": facts, "plan": None, "source": "api.anthropic.com · oauth/usage"}
 
 
+def normalize_minimax(payload):
+    base = payload.get("base_resp") if isinstance(payload, dict) else None
+    code = base.get("status_code") if isinstance(base, dict) else None
+    if type(code) is not int or code != 0:
+        raise QuotaError("MiniMax quota query rejected.", code="provider.queryRejected", hard=True)
+    pools = payload.get("model_remains")
+    general = [p for p in pools if isinstance(p, dict) and p.get("model_name") == "general"] if isinstance(pools, list) else []
+    if len(general) != 1:
+        raise QuotaError("No unique MiniMax plan pool.", code="provider.noLimits", hard=True)
+    pool = general[0]
+    windows = []
+    for name, key, seconds, reset_field in (
+        ("interval", "five_hour", 18000, "end_time"),
+        ("weekly", "seven_day", 604800, "weekly_end_time"),
+    ):
+        status = pool.get(f"current_{name}_status")
+        value = pool.get(f"current_{name}_used_percent")
+        # 3 means no limit, not a fresh 0% reading. Some plans are weekly-only.
+        if type(status) is not int or status not in (1, 2):
+            continue
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]+)?%", value):
+            continue
+        percent = float(value[:-1])
+        if percent > 100:
+            continue
+        reset = pool.get(reset_field)
+        lane = window(key, duration(seconds), "MiniMax", period_seconds=seconds,
+                      label_display=period_display(seconds), percent=percent,
+                      reset=reset if type(reset) is int and reset > 1e11 else None)
+        lane["exhausted"] = status == 2
+        windows.append(lane)
+    if not windows:
+        raise QuotaError("No MiniMax quota windows.", code="provider.noLimits", hard=True)
+    return {"windows": windows, "source": "MiniMax"}
+
+
 def normalize_zai(payload):
     data = payload.get("data", payload)
     if not isinstance(data, dict) or not isinstance(data.get("limits"), list):
@@ -730,8 +769,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def get_json(url, headers):
     parsed = urllib.parse.urlsplit(url)
     allowed = {"chatgpt.com", "api.anthropic.com", "api.z.ai", "open.bigmodel.cn", "api.deepseekv4pro.com", "deepseekv4pro.com"}
-    billing = url in (*BILLING_ENDPOINTS.values(), 'https://openrouter.ai/api/v1/key')
-    if not billing and (parsed.scheme != "https" or parsed.hostname not in allowed or parsed.port not in (None, 443)):
+    exact = url in (MINIMAX_USAGE_URL, *BILLING_ENDPOINTS.values(), 'https://openrouter.ai/api/v1/key')
+    if not exact and (parsed.scheme != "https" or parsed.hostname not in allowed or parsed.port not in (None, 443)):
         raise QuotaError("Endpoint de utilização não autorizado.",
                          code="security.endpointNotAllowed", retryable=False)
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": UA, **headers})
@@ -934,6 +973,16 @@ def fetch_billing(kind, token):
     return {'facts': facts, 'windows': windows, 'source': endpoint}
 
 
+def minimax_key():
+    # The requested profile only; never borrow an ambient key, OAuth or CN login.
+    from agent.secret_scope import build_profile_secret_scope
+    from hermes_constants import get_hermes_home
+    try:
+        return build_profile_secret_scope(get_hermes_home()).get("MINIMAX_API_KEY", "").strip()
+    except Exception:
+        return ""
+
+
 def discover():
     """Current profile's configured/enabled providers only; never scan other homes."""
     from hermes_constants import get_hermes_home
@@ -949,7 +998,7 @@ def discover():
     envs = {"anthropic": ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"), "zai": ("GLM_API_KEY", "ZAI_API_KEY", "Z_AI_API_KEY")}
     envs.update({kind: (key,) for kind, key in BILLING_ENV.items()})
     result = []
-    for provider in ("openai-codex", "anthropic", ANTIGRAVITY_PROVIDER_ID, "google-ai-ultra", "zai", *BILLING_ENV):
+    for provider in ("openai-codex", "anthropic", ANTIGRAVITY_PROVIDER_ID, "google-ai-ultra", "zai", "minimax", *BILLING_ENV):
         pc, ac = configs.get(provider) or {}, auths.get(provider) or {}
         if not is_provider_enabled(pc) or not is_provider_enabled(ac):
             continue
@@ -966,7 +1015,9 @@ def discover():
             enabled = bool(pc or ac or pools.get(provider) or _get_antigravity_profile() is not None or main_matches)
         else:
             has_store = _has_google_accounts(home) if provider == "google-ai-ultra" else False
-            enabled = bool(pc or ac or pools.get(provider) or has_store or main == provider or any(get_secret(k, "") for k in envs.get(provider, ())))
+            enabled = bool(pc or ac or pools.get(provider) or has_store or main == provider
+                           or (provider == "minimax" and minimax_key())
+                           or any(get_secret(k, "") for k in envs.get(provider, ())))
         if enabled:
             result.append({"id": provider, "route": provider})
     # Endpoint identity, not model name or a substring, identifies reseller credentials.
@@ -985,6 +1036,11 @@ def discover():
 def fetch_provider(provider):
     kind = provider["id"]
 
+    if kind == "minimax":
+        token = provider["_minimax"] if "_minimax" in provider else minimax_key()
+        if not token:
+            raise QuotaError("Missing MiniMax credential.", code="credentials.missing", hard=True)
+        return normalize_minimax(get_json(MINIMAX_USAGE_URL, {"Authorization": f"Bearer {token}"}))
     if kind in BILLING_ENDPOINTS:
         token = provider['_billing'] if '_billing' in provider else billing_token(kind)
         return fetch_billing(kind, token)
@@ -1328,6 +1384,9 @@ def cached_provider(provider, scope):
 def provider_snapshot(provider, scope):
     """Return per-grant readings. Pool order is not evidence of a chat's active login."""
     kind = provider['id']
+    if kind == "minimax":
+        token = minimax_key()
+        return cached_provider({**provider, "_minimax": token}, (*scope, _digest(token)))
     if kind in BILLING_ENDPOINTS:
         try:
             token = billing_token(kind)
@@ -1410,7 +1469,7 @@ async def quota(profile: str | None = Query(default=None, max_length=100)):
 
 @router.get('/history')
 async def history(
-    provider: Literal['openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai', 'venice', 'openrouter', 'copilot'],
+    provider: Literal['openai-codex', 'anthropic', 'antigravity-subscription-directsdk', 'google-ai-ultra', 'deepseekv4pro', 'zai', 'minimax', 'venice', 'openrouter', 'copilot'],
     profile: str | None = Query(default=None, max_length=100),
     q: str = Query(default='', max_length=200),
     model: str = Query(default='', max_length=200),

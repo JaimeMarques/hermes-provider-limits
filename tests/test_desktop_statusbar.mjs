@@ -821,3 +821,56 @@ test('active chat accepts an unambiguous short window without a weekly reading',
   const chip=walk(state.contributions.find(item=>item.area==='status-right').render()).find(n=>n.props?.['data-provider-chip'])
   assert.match(text(chip),/10%/)
 })
+
+test('MiniMax: active and pinned gauges share both readings with every popup', async () => {
+  const short = { id:'five_hour', period_seconds:18000, group:'MiniMax', used_percent:8, exhausted:false }
+  const week = { ...weeklyWindow('minimax'), group:'MiniMax', used_percent:19, exhausted:false }
+  const row = provider('minimax', 'MiniMax', [short, week])
+  const {mod,state} = await loadPlugin(true, {data:{...quota,providers:[row]}}, {localize:true,activeProvider:'minimax'})
+  const render = state.contributions.find(item=>item.area==='status-right').render
+  const set = delta=>mod.setGaugeSettings('local','angel',delta)
+  assert.equal(mod.normalizeSessionProvider('minimax'), 'minimax')
+  assert.equal(mod.normalizeSessionProvider('minimax-oauth',[], 'https://api.minimax.io/anthropic'), null)
+  assert.equal(mod.normalizeSessionProvider('minimax-cn'), null)
+  assert.ok(mod.SUPPORTED_PROVIDER_IDS.includes('minimax'))
+  const chip = tree=>walk(tree).find(n=>n.props?.['data-provider-chip']==='minimax')
+  assert.match(text(chip(render())), /19%/)
+  assert.equal(state.queries[0].enabled,true)
+  assert.equal(mod.gaugeSettings(mod.statusBarPreferenceAtom.get(),'local','angel').selected.length,0)
+  for (const popup of ['ledger','rails','orbit']) for (const style of ['bars','rings']) {
+    set({mode:'selected',selected:['minimax'],style,popup})
+    const tree = render()
+    assert.match(text(chip(tree)),style==='bars'?/19%/:/81%/)
+    const menu = walk(tree).find(n=>n.props?.['data-popup']===popup)
+    assert.deepEqual(walk(menu).filter(n=>n.props?.className==='pl-reading-value').map(text),
+      style==='bars'?['8%','19%']:['92%','81%'])
+  }
+  row.windows = [week]
+  assert.match(text(chip(render())), /81%/)
+  row.status = 'unavailable'
+  assert.equal(chip(render()),undefined)
+})
+
+test('MiniMax: only confirmed applicable limits take precedence over weekly room', async () => {
+  const short = { id:'five_hour', period_seconds:18000, group:'MiniMax', used_percent:100, exhausted:false }
+  const week = { ...weeklyWindow('minimax'), group:'MiniMax', exhausted:false }
+  const row = provider('minimax','MiniMax',[short,week])
+  const {mod,state} = await loadPlugin(true,{data:{...quota,providers:[row]}},{localize:true,activeProvider:'minimax'})
+  const render = state.contributions.find(item=>item.area==='status-right').render
+  const title = ()=>walk(render()).find(n=>n.props?.['data-provider-chip']==='minimax')?.props.title
+  assert.match(title(), /25%/)
+  short.exhausted = true
+  assert.match(title(), /Limit reached.*100%/)
+  const page = state.contributions.find(item=>item.id==='page').render()
+  assert.match(text(walk(page).find(n=>n.props?.['data-open-provider']==='minimax')), /Limit reached/)
+  assert.match(text(walk(render()).find(n=>n.type==='PopoverContent')), /Limit reached/)
+  mod.activeChatProviderAtom.set({provider:'minimax',model:'DeepSeek-V4.1-Flash'})
+  assert.match(title(), /25%/)
+  mod.activeChatProviderAtom.set({provider:'minimax',model:'MiniMax-M4'})
+  assert.match(title(), /25%/)
+  assert.doesNotMatch(title(), /Limit reached/)
+  assert.match(text(walk(render()).find(n=>n.type==='PopoverContent')), /100%/)
+  week.exhausted = true
+  week.used_percent = 100
+  assert.match(title(), /Limit reached/)
+})
