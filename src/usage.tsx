@@ -7,7 +7,7 @@ type View = 'overview' | 'focus' | 'customize'
 type Scope = { connection: string | null, profile: string }
 type Tools = { t(key: string, ...args: (string | number)[]): string, number: Intl.NumberFormat, dateTime: Intl.DateTimeFormat, statusDateTime: Intl.DateTimeFormat }
 type Lane = { id: string, period_seconds?: number, group?: string, label?: string, used_percent?: number | string | null,
-  unlimited?: boolean, rolling?: boolean, reset_at?: string, display?: { group?: unknown, label?: unknown } }
+  exhausted?: boolean, unlimited?: boolean, rolling?: boolean, reset_at?: string, display?: { group?: unknown, label?: unknown } }
 type FactValue = { label?: string, value?: unknown, unit_code?: string, headline?: boolean, scope?: string,
   unit?: string, currency_code?: string, decimal_places?: number, display?: {label?: {code?: string}} }
 type Row = { members?:Row[], fallback?:boolean, active?:boolean, next_refresh_at?:string, id: string, name: string, account_key?: string, alias?: string, plan?: string, status: string,
@@ -90,6 +90,7 @@ function ProviderMark({id}:{id:string}) {
     case 'copilot': icon=<g><path d="M4 11v6q8 6 16 0v-6M4 12 2 13v3l2 1M20 12l2 1v3l-2 1M8.6 14.3v1.3M15.5 14.3v1.3"/><rect x="3.6" y="4.2" width="8.1" height="6.3" rx="2.6"/><rect x="12.3" y="4.2" width="8.1" height="6.3" rx="2.6"/></g>; break
     case 'openrouter': icon=<path strokeWidth="2.3" d="M2 12h3C11 12 12 5 17 5h4m-3-3 3 3-3 3M5 12C11 12 12 19 17 19h4m-3-3 3 3-3 3"/>; break
     case 'venice': icon=<g strokeWidth="2.6"><path d="m2 5 9 15L21 4M8 4l3.4 6 3.5-6"/></g>; break
+    case 'minimax': icon=<path strokeWidth="2.5" d="M2 17V8c0-4 5-4 5 0v8c0 4 5 4 5 0V8c0-4 5-4 5 0v8c0 4 5 4 5 0V7"/>; break
     case 'zai': icon=<path strokeWidth="2.5" d="M3 5h17L4 19h17M2 10h9M13 14h9"/>; break
     case 'google-ai-ultra': icon=<g strokeWidth="3"><path d="M19 5a10 10 0 1 0 2 7h-9"/></g>; break
     default: icon=<path d="M3 18V9m6 9V5m6 13V2m6 16V7"/>
@@ -112,7 +113,7 @@ function SummaryLane({w,dir,tools,caption}:{w:Lane,dir:Direction,tools:Tools,cap
   const hint=[caption,timedLabel(w,tools),Number.isFinite(end)&&tools.dateTime.format(end)].filter(Boolean).join(' · ')
   return <span className="pl-reading" title={hint}>
     <span className="pl-sr">{caption}</span>
-    <span className="pl-pair"><strong>{text}</strong><small>{timedLabel(w,tools,true)}</small></span>
+    <span className="pl-pair"><strong>{text}</strong><small>{w.exhausted?tools.t('gauges.exhausted'):timedLabel(w,tools,true)}</small></span>
     {value!==null&&<span className="pl-stripe" role="meter" aria-label={caption} aria-valuemin={0} aria-valuemax={100}
       aria-valuenow={Math.min(100,Math.max(0,value))} aria-valuetext={tools.t(dir==='used'?'statusBar.used':'gauges.remaining',text)}>
       <i style={{width:Math.min(100,Math.max(0,value))+'%',background:laneTone(w)}}/></span>}
@@ -350,7 +351,7 @@ function MenuMeter({w,row,menu}:{w:Lane,row:Row,menu:MenuProps}) {
   const resetLabel=!reset?exact:w.rolling?t('menu.next')+': '+exact:t('menu.resetTitle',exact)
   const diff=marker===null?null:roundPercent(used!)-state.allowance!
   const pace=diff===null?'':diff===0?t('menu.onPace'):t(diff>0?'menu.over':'menu.under',tools.number.format(Math.abs(diff)))
-  const aria=[label,value===null?text:t(remaining?'gauges.remaining':'statusBar.used',text),resetLabel,pace].filter(Boolean).join(' · ')
+  const aria=[label,w.exhausted&&t('gauges.exhausted'),value===null?text:t(remaining?'gauges.remaining':'statusBar.used',text),resetLabel,pace].filter(Boolean).join(' · ')
   const orbit=settings.popup==='orbit' && value!==null
   return <details className="pl-status-window" data-full={used===100||undefined} data-orbit={orbit||undefined}>
     <summary title={aria} aria-label={aria}>
@@ -367,7 +368,7 @@ function MenuMeter({w,row,menu}:{w:Lane,row:Row,menu:MenuProps}) {
       </span>}
       <b className="pl-reading-value">{text}</b><span className="pl-menu-eta">{eta}</span>
     </summary>
-    <div className="pl-expanded"><strong>{label}</strong>{' · '}{timedLabel(w,tools)}
+    <div className="pl-expanded"><strong>{label}</strong>{' · '}{w.exhausted&&t('gauges.exhausted')+' · '}{timedLabel(w,tools)}
       {reset&&<time dateTime={reset.toISOString()}>{exact}</time>}
       {marker!==null&&<div>{t('usage.elapsed',statusPercent(state.allowance!,tools))} · {pace}</div>}
     </div>

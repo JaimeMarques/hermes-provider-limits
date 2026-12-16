@@ -902,3 +902,84 @@ def test_zai_explicit_no_plan_revokes_previous_windows(monkeypatch):
     rejected = read()
     assert rejected['problem']['code'] == 'provider.noCodingPlan'
     assert rejected['status'] == 'unavailable' and not rejected['windows']
+
+
+def minimax_payload(**changes):
+    pool = {'model_name': 'general', 'current_interval_used_percent': '8%',
+            'current_interval_status': 1, 'end_time': 1796731215319,
+            'current_weekly_used_percent': '19%', 'current_weekly_status': 1,
+            'weekly_end_time': 1797274352477, **changes}
+    return {'base_resp': {'status_code': 0}, 'model_remains': [pool]}
+
+
+def test_minimax_usage_is_used_percent_and_milliseconds():
+    from datetime import datetime
+    short, week = api.normalize_minimax(minimax_payload())['windows']
+    assert [(w['period_seconds'], w['used_percent'], w['remaining_percent'], w['exhausted'])
+            for w in (short, week)] == [(18000, 8, 92, False), (604800, 19, 81, False)]
+    assert [round(datetime.fromisoformat(w['reset_at']).timestamp() * 1000)
+            for w in (short, week)] == [1796731215319, 1797274352477]
+
+
+def test_minimax_optional_windows_and_exhaustion_are_not_guessed():
+    data = api.normalize_minimax(minimax_payload(current_interval_status=3,
+        current_weekly_used_percent='100%', weekly_end_time=0))
+    assert len(data['windows']) == 1
+    week = data['windows'][0]
+    assert week['id'] == 'seven_day' and week['reset_at'] is None and not week['exhausted']
+    short, week = api.normalize_minimax(minimax_payload(current_interval_status=2,
+        current_interval_used_percent='99.9%', current_weekly_used_percent='0%'))['windows']
+    assert short['exhausted'] and week['used_percent'] == 0
+
+
+@pytest.mark.parametrize('bad', [None, True, '-1%', '101%', 'NaN%', '8', '1e2%', {}, 8])
+def test_minimax_partial_window_preserves_valid_week(bad):
+    data = api.normalize_minimax(minimax_payload(current_interval_used_percent=bad))
+    assert [w['id'] for w in data['windows']] == ['seven_day']
+
+
+@pytest.mark.parametrize('payload', [None, {}, {'base_resp': {'status_code': False}},
+    {'base_resp': {'status_code': 0}, 'model_remains': [None]},
+    {'base_resp': {'status_code': 0}, 'model_remains': []},
+    minimax_payload(model_name='other'), minimax_payload(current_interval_status=True, current_weekly_status=3),
+    {**minimax_payload(), 'base_resp': {'status_code': 1004, 'status_msg': 'secret-canary'}}])
+def test_minimax_missing_or_rejected_plan_revokes_previous_data(payload):
+    with pytest.raises(api.QuotaError) as exc:
+        api.normalize_minimax(payload)
+    assert exc.value.hard and 'secret-canary' not in str(exc.value)
+
+
+def test_minimax_profile_cache_and_revocation(tmp_path, monkeypatch):
+    from hermes_cli.web_server_profiles import _hermes_home_scope
+    clock = [1000]
+    monkeypatch.setattr(api, '_quota_cache', api.QuotaCache(clock=lambda: clock[0]))
+    calls = []
+    def fetch(url, headers):
+        calls.append((url, headers))
+        if len(calls) == 2:
+            raise api.QuotaError('limited', status=429, code='upstream.rateLimited')
+        if len(calls) == 3:
+            raise api.QuotaError('expired', status=401, code='auth.rejected')
+        return minimax_payload()
+    monkeypatch.setattr(api, 'get_json', fetch)
+    def read(profile='a'):
+        return api.provider_snapshot({'id': 'minimax'}, (profile, 'constant'))
+    with _hermes_home_scope(tmp_path):
+        path = tmp_path / '.env'
+        path.write_text('MINIMAX_API_KEY=fixture-only\n')
+        row = read()
+        assert row['status'] == 'ok' and 'fixture-only' not in json.dumps(row)
+        clock[0] += 179
+        assert read()['windows'] == row['windows']
+        assert calls == [('https://api.minimax.io/backend/account/token_plan/remains_percent',
+                          {'Authorization': 'Bearer fixture-only'})]
+        clock[0] += 1
+        assert read()['status'] == 'stale'
+        clock[0] += 301
+        assert read()['status'] == 'unavailable' and read()['windows'] == []
+        assert read('b')['status'] == 'ok'
+        path.write_text('MINIMAX_API_KEY=rotated-fixture\n')
+        assert read('b')['status'] == 'ok' and len(calls) == 5
+        assert calls[-1][1]['Authorization'] == 'Bearer rotated-fixture'
+        path.unlink()
+        assert read('b')['problem']['code'] == 'credentials.missing' and len(calls) == 5

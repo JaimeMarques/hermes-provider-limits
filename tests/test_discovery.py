@@ -56,3 +56,11 @@ def test_glm_key_alone_discovers_zai_without_exposing_it(tmp_path, monkeypatch):
     assert {'id': 'zai', 'route': 'zai'} in rows
     assert 'fixture-only' not in json.dumps(rows)
     assert not any(p['id'] == 'zai' for p in discover_config(tmp_path, {'providers': {'zai': {'enabled': False}}}))
+
+
+def test_minimax_only_profile_key_discovered(tmp_path, monkeypatch):
+    monkeypatch.setenv('MINIMAX_API_KEY', 'other-profile')
+    assert discover_config(tmp_path, {}) == []
+    (tmp_path / '.env').write_text('MINIMAX_API_KEY=fixture-only\n')
+    assert discover_config(tmp_path, {}) == [{'id': 'minimax', 'route': 'minimax'}]
+    assert discover_config(tmp_path, {'providers': {'minimax': {'enabled': False}}}) == []
