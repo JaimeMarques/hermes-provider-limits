@@ -55,20 +55,19 @@ def select_without_refresh(provider: str, entries):
     from agent.credential_pool import CredentialPool
 
     class SelectionView(CredentialPool):
-        def _entry_needs_refresh(self, entry) -> bool:
-            del entry
+        def _entry_needs_refresh(self, *_args, **_kwargs) -> bool:
             return False
 
         # Newer hosts enqueue a grant rotation even with _entry_needs_refresh
-        # disabled. A display lookup must never initiate a cooling-row probe.
-        def _codex_probe_needs_grant(self, entry) -> bool:
+        # disabled, and pass pending_refresh to _codex_quota_restored_upstream.
+        # A display lookup must never initiate a cooling-row probe.
+        def _codex_probe_needs_grant(self, *_args, **_kwargs) -> bool:
             return False
 
-        def _codex_quota_restored_upstream(self, entry) -> bool:
-            del entry
+        def _codex_quota_restored_upstream(self, *_args, **_kwargs) -> bool:
             return False
 
-        def _persist(self, **_kwargs) -> None:
+        def _persist(self, *_args, **_kwargs) -> None:
             return None
 
     return SelectionView(provider, entries).select()

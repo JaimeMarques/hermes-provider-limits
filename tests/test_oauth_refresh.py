@@ -262,7 +262,7 @@ def test_real_hermes_pool_skips_dead_first_row_for_healthy_owned_fallback(monkey
 
 def test_real_hermes_pool_honors_least_used_strategy(monkeypatch):
     oauth = load_oauth_module()
-    monkeypatch.setattr("agent.credential_pool.get_pool_strategy", lambda _provider: "least_used")
+    monkeypatch.setattr(sys.modules[CredentialPool.__module__], "get_pool_strategy", lambda _provider: "least_used")
     busy = credential(
         "anthropic", source="hermes_pkce", token="busy-token", credential_id="busy",
         priority=0, request_count=20,
@@ -283,7 +283,7 @@ def test_real_hermes_pool_honors_least_used_strategy(monkeypatch):
 
 def test_mixed_real_pool_honors_strategy_without_refreshing_borrowed_row(monkeypatch):
     oauth = load_oauth_module()
-    monkeypatch.setattr("agent.credential_pool.get_pool_strategy", lambda _provider: "least_used")
+    monkeypatch.setattr(sys.modules[CredentialPool.__module__], "get_pool_strategy", lambda _provider: "least_used")
     busy = credential(
         "anthropic", source="hermes_pkce", token="busy-token", credential_id="busy",
         priority=0, request_count=20,
@@ -331,13 +331,46 @@ def test_read_only_selection_never_runs_codex_quota_probe(monkeypatch):
     monkeypatch.setattr(
         CredentialPool,
         "_codex_quota_restored_upstream",
-        lambda _pool, _entry: probes.append(1) or False,
+        lambda *_args, **_kwargs: probes.append(1) or False,
     )
 
     with pytest.raises(oauth.OAuthFailure) as failed:
         oauth.request_with_owned_oauth("openai-codex", lambda _selected: {}, now=lambda: 1000.0)
 
     assert failed.value.code == "credentials.missing"
+    assert probes == []
+
+
+@pytest.mark.parametrize(
+    ("provider", "source"),
+    [
+        ("anthropic", "manual:hermes_pkce"),
+        ("openai-codex", "manual:device_code"),
+    ],
+)
+def test_select_without_refresh_skips_exhausted_sibling_without_probing(monkeypatch, provider, source):
+    oauth = load_oauth_module()
+    token_a = "healthy-token" if provider == "anthropic" else synthetic_jwt("account-a")
+    token_b = "exhausted-token" if provider == "anthropic" else synthetic_jwt("account-b")
+    exhausted = replace(
+        credential(provider, source=source, token=token_b, credential_id="cooling", priority=0),
+        last_status="exhausted",
+        last_status_at=9_999_999_000.0,
+        last_error_code=429,
+        last_error_reason="rate_limit_exceeded",
+        last_error_reset_at=9_999_999_999.0,
+    )
+    healthy = credential(provider, source=source, token=token_a, credential_id="healthy", priority=1)
+    probes = []
+    monkeypatch.setattr(CredentialPool, "_refresh_pending_entries",
+                        lambda *_args, **_kwargs: probes.append("refresh"), raising=False)
+    monkeypatch.setattr(CredentialPool, "_codex_quota_restored_upstream",
+                        lambda *_args, **_kwargs: probes.append("probe") or False)
+
+    selected = oauth.select_without_refresh(provider, [exhausted, healthy])
+
+    assert selected is not None and selected.id == "healthy"
+    assert oauth.select_without_refresh(provider, [exhausted]) is None
     assert probes == []
 
 
